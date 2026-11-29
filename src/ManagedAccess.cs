@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -10,8 +11,10 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+#if !DAGAMI_CLI
 using System.Windows.Forms;
 using System.Drawing;
+#endif
 
 namespace DevProxyApp {
  public sealed class ManagedAccess {
@@ -23,6 +26,7 @@ namespace DevProxyApp {
   public const string Bootstrap = "https://test-dns.dagami.ru:9443";
   static readonly Uri BootstrapUri = new Uri(Bootstrap);
   static readonly Uri BuiltInControlUri = new Uri("https://dns.dagami.ru/");
+  static readonly Uri ControlMirrorUri = new Uri("https://dagami.ru/");
   static readonly ConcurrentDictionary<Uri,GatewayClock> Clocks=new ConcurrentDictionary<Uri,GatewayClock>();
   static readonly byte[] Entropy=Encoding.UTF8.GetBytes("Dagami.Managed.Device.v1");
   static readonly Regex PairCode=new Regex(@"^[A-Za-z0-9_-]{43}$");
@@ -64,18 +68,49 @@ namespace DevProxyApp {
   }
 
   static GatewayClock Clock(Uri address){return Clocks.GetOrAdd(address,_=>new GatewayClock());}
-  static Tuple<int,string> SendThroughControl(Uri address,string method,Func<Uri,Tuple<int,string>> send) {
+  static Tuple<int,string> SendThroughControl(Uri address,string method,Func<Uri,Tuple<int,string>> send,Func<Uri,Tuple<int,string>> status,bool pairing) {
    if(!address.Equals(BootstrapUri))return send(address);
-   try {return send(BuiltInControlUri);}
-   catch(WebException error) {
-    var status=error.Status;
-    bool beforeRequest= status==WebExceptionStatus.NameResolutionFailure||status==WebExceptionStatus.ConnectFailure||
-      status==WebExceptionStatus.SecureChannelFailure||status==WebExceptionStatus.TrustFailure;
-    bool repeatable=method=="GET"&&(status==WebExceptionStatus.Timeout||status==WebExceptionStatus.ReceiveFailure||
-      status==WebExceptionStatus.ConnectionClosed||status==WebExceptionStatus.SendFailure);
-    if(!beforeRequest&&!repeatable)throw;
-    return send(BootstrapUri);
+   Exception lastError=null;
+   Tuple<int,string> lastResponse=null;
+   bool checkDelivery=false;
+   foreach(var origin in new[]{BuiltInControlUri,ControlMirrorUri,BootstrapUri}) {
+    try {
+     if(checkDelivery) {
+      if(status==null)break;
+      var check=status(origin);
+      if(check.Item1!=200)continue;
+      Dictionary<string,object> device;
+      try {device=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(check.Item2);}
+      catch(ArgumentException){continue;}
+      catch(InvalidOperationException){continue;}
+      object active;
+      if(device==null||!device.TryGetValue("active",out active)||!(active is bool))continue;
+      if(pairing&&(bool)active)return check;
+      // Status confirms reachability. Redeem still validates the supplied key
+      // even if this device had already been activated with another key.
+      checkDelivery=false;
+     }
+     var response=send(origin);
+     if(response.Item1!=404&&response.Item1!=408&&response.Item1<500)return response;
+     lastResponse=response;
+     lastError=null;
+     checkDelivery=method=="POST"&&response.Item1!=404;
+    } catch(Exception error) {
+     var web=error as WebException;
+     bool beforeRequest=web!=null&&(web.Status==WebExceptionStatus.NameResolutionFailure||
+       web.Status==WebExceptionStatus.ConnectFailure||web.Status==WebExceptionStatus.SecureChannelFailure||
+       web.Status==WebExceptionStatus.TrustFailure);
+     bool network=beforeRequest||error is SocketException||error is IOException||error is TimeoutException||
+       (web!=null&&(web.Status==WebExceptionStatus.Timeout||web.Status==WebExceptionStatus.ReceiveFailure||
+       web.Status==WebExceptionStatus.ConnectionClosed||web.Status==WebExceptionStatus.SendFailure));
+     if(!network)throw;
+     lastError=error;
+     checkDelivery=checkDelivery||(method=="POST"&&!beforeRequest);
+    }
    }
+   if(lastError!=null)throw lastError;
+   if(lastResponse!=null)return lastResponse;
+   throw new IOException("Шлюз активации Dagami недоступен по основному и резервным адресам.");
   }
 
   ManagedAccess(Uri endpoint,byte[] key){Endpoint=endpoint;privateKey=key;}
@@ -192,7 +227,7 @@ namespace DevProxyApp {
    string custom=Environment.GetEnvironmentVariable("DAGAMI_MANAGED_URL");
    Uri address;
    if(string.IsNullOrWhiteSpace(custom)) {
-    var discovery=SendThroughControl(BootstrapUri,"GET",url=>Send(url,"GET","/v1/config",null,null));
+    var discovery=SendThroughControl(BootstrapUri,"GET",url=>Send(url,"GET","/v1/config",null,null),null,false);
     if(discovery.Item1==404) address=BootstrapUri;
     else {
      if(discovery.Item1!=200)throw new IOException("Не удалось получить адрес шлюза Dagami.");
@@ -229,25 +264,26 @@ namespace DevProxyApp {
    var clock=Clock(Endpoint);
    long signedAt,started=Stopwatch.GetTimestamp();
    lock(clock.Sync)signedAt=clock.Now;
-   var response=SendThroughControl(Endpoint,method,url=>Send(url,method,path,ProofAt(audience,method,path,signedAt),body));
+   Func<Uri,Tuple<int,string>> status=url=>Send(url,"GET","/v1/status",Proof(audience,"GET","/v1/status"),null);
+   var response=SendThroughControl(Endpoint,method,url=>Send(url,method,path,ProofAt(audience,method,path,signedAt),body),status,path=="/v1/pair");
    if(response.Item1==401) {
     long corrected;
     lock(clock.Sync)corrected=clock.Now;
     if(Math.Abs(corrected-signedAt-(Stopwatch.GetTimestamp()-started)/Stopwatch.Frequency)>5)
-     response=SendThroughControl(Endpoint,method,url=>Send(url,method,path,ProofAt(audience,method,path,corrected),body));
+     response=SendThroughControl(Endpoint,method,url=>Send(url,method,path,ProofAt(audience,method,path,corrected),body),status,path=="/v1/pair");
    }
    return response;
   }
   static void ObserveClock(Uri address,int status,string date) {
    if(status!=200&&status!=401)return;
-   var clock=Clock(address.Equals(BuiltInControlUri)?BootstrapUri:address);
+   var clock=Clock(IsBuiltInControl(address)?BootstrapUri:address);
    lock(clock.Sync)clock.Observe(date);
   }
   static Tuple<int,string> Send(Uri address,string method,string path,string proof,byte[] body) {
    if(address.Equals(BootstrapUri))return SendBootstrap(address,method,path,proof,body);
    ConfigureControlTls();
    var request=(HttpWebRequest)WebRequest.Create(new Uri(address,path));
-   request.Method=method;request.Timeout=10000;request.ReadWriteTimeout=8000;
+   request.Method=method;request.Timeout=IsBuiltInControl(address)?5000:10000;request.ReadWriteTimeout=IsBuiltInControl(address)?5000:8000;
    request.AllowAutoRedirect=false;request.Proxy=null;request.KeepAlive=false;
    if(proof!=null)request.Headers[HttpRequestHeader.Authorization]=proof;
    if(method=="POST") {
@@ -272,6 +308,7 @@ namespace DevProxyApp {
     }
    }
   }
+  static bool IsBuiltInControl(Uri address) {return address.Equals(BuiltInControlUri)||address.Equals(ControlMirrorUri);}
   internal static void ConfigureControlTls() {
    // The standalone WinForms EXE can inherit Ssl3|Tls from .NET Framework.
    // In that case use TLS 1.2 before the first managed HTTP request, regardless
@@ -328,6 +365,7 @@ namespace DevProxyApp {
   }
  }
 
+#if !DAGAMI_CLI
  internal sealed class ManagedPairDialog : Form {
   readonly TextBox endpoint = new TextBox { Name="ManagedGatewayEndpoint", Dock=DockStyle.Fill, AccessibleName="HTTPS-адрес шлюза Dagami" };
   readonly TextBox status = new TextBox { Name="ManagedPairStatus", Dock=DockStyle.Fill, ReadOnly=true,
@@ -440,4 +478,5 @@ namespace DevProxyApp {
    }
   }
  }
+#endif
 }

@@ -16,10 +16,12 @@ using System.Threading;
 
 using System.Runtime.InteropServices;
 
+#if !DAGAMI_CLI
 using System.Drawing;
 
 using System.Windows.Forms;
 
+#endif
 using System.Collections.Generic;
 
 using System.Security.Principal;
@@ -56,6 +58,8 @@ namespace DevProxyApp
 
         [DllImport("kernel32.dll")] static extern uint GetConsoleOutputCP();
 
+        static bool consoleEncodingConfigured;
+
         static void EnsureConsole() {
 
             // Keep inherited pipes intact for CLI calls to the GUI executable.
@@ -68,9 +72,14 @@ namespace DevProxyApp
 
         internal static void ConfigureConsoleEncoding() {
 
+            if (consoleEncodingConfigured) return;
             var utf8 = new UTF8Encoding(false);
 
-            if (GetConsoleOutputCP() != 0) { Console.OutputEncoding = utf8; return; }
+            if (GetConsoleOutputCP() != 0) {
+                Console.InputEncoding = Console.OutputEncoding = utf8;
+                consoleEncodingConfigured = true;
+                return;
+            }
 
             // A GUI-subsystem EXE can inherit valid pipes without a console.
 
@@ -81,14 +90,15 @@ namespace DevProxyApp
             Console.SetError(new StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true });
 
             Console.SetIn(new StreamReader(Console.OpenStandardInput(), utf8));
+            consoleEncodingConfigured = true;
 
         }
 
         public static void EnsureRecoveryConsole() { EnsureConsole(); ConfigureConsoleEncoding(); }
 
+#if !DAGAMI_CLI
         [STAThread]
         static void Main(string[] args)
-
         {
             // Check before starting a bridge, saving config or launching children.
             // A Low-labelled build image lowers even an Explorer-launched process.
@@ -250,7 +260,10 @@ namespace DevProxyApp
 
                 Logger.Log("[CRASH] " + ex.ToString());
 
-                if (cliInvocation || (args != null && args.Length > 0)) { Console.Error.WriteLine(ex.Message); Environment.ExitCode = 1; }
+                if (cliInvocation || (args != null && args.Length > 0)) {
+                    Console.Error.WriteLine(ex.Message);
+                    Environment.ExitCode = 1;
+                }
 
                 else MessageBox.Show(ex.ToString(), Brand.Name + " — ошибка запуска", MessageBoxButtons.OK, MessageBoxIcon.Error);
 
@@ -270,7 +283,7 @@ namespace DevProxyApp
 
             string cmd = args[0].Trim();
 
-            Logger.Log("[CLI] Команда: " + string.Join(" ", args));
+            Logger.Log("[CLI] Вызвана команда совместимости.");
 
             if (cmd == "--proxy-shortcuts" || cmd == "--restore-shortcuts") {
 
@@ -299,38 +312,6 @@ namespace DevProxyApp
                 Console.WriteLine(cmd == "--antigravity-inspect" ? AntigravityIntegration.InspectClient(args[1]) :
 
                     cmd == "--antigravity-prepare" ? AntigravityIntegration.PrepareClient(args[1]).Message : AntigravityIntegration.RestoreClient(args[1]));
-
-                return;
-
-            }
-
-            if (cmd == "--help" || cmd == "-h" || cmd == "help")
-
-            {
-
-                Console.WriteLine(Brand.Name + " " + Brand.Version + " (Windows)");
-
-                Console.WriteLine("apps | proxy set | proxy status | run APP | patch APP | unpatch APP | shortcuts APP");
-
-                Console.WriteLine("CLI: patch APP настраивает обычную команду; run APP [-- ARGS] запускает без изменения PATH.");
-
-                Console.WriteLine("doctor [APP_ID | --apps] | patch APP --dry-run | diagnose error REPORT.log — локальные проверки");
-
-                Console.WriteLine("dns status | dns adapters | dns refresh | dns enable | dns apply REQUEST.json | dns restore (UAC)");
-
-                Console.WriteLine("diagnose login — проверить userinfo без токена и сравнить маршруты при сбое");
-
-                Console.WriteLine("update check | update download — релизы GitHub; установка по кнопке в GUI");
-
-                Console.WriteLine("Использование:");
-
-                Console.WriteLine("  DagamiAgentProxy.exe                    - Открыть графический интерфейс (GUI)");
-
-                Console.WriteLine("  DagamiAgentProxy.exe [ПРОКСИ]           - Применить прокси во все найденные IDE");
-
-                Console.WriteLine("  DagamiAgentProxy.exe --status           - Проверить статус настроек");
-
-                Console.WriteLine("  DagamiAgentProxy.exe --remove           - Откатить настройки прокси");
 
                 return;
 
@@ -371,6 +352,7 @@ namespace DevProxyApp
             Console.WriteLine("[-] Некорректный формат прокси."); Environment.ExitCode = 2;
 
         }
+#endif
 
     }
 
@@ -590,7 +572,7 @@ namespace DevProxyApp
 
         private static string _logFilePath;
 
-        public static Action<string> OnLog;
+        public static Action<DateTime, string> OnLog;
 
         public static string LogFilePath
 
@@ -606,7 +588,7 @@ namespace DevProxyApp
 
                     string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
-                    string dir = Path.Combine(appData, "devproxy");
+                    string dir = WindowsCli.StateDirectory ?? Path.Combine(appData, "devproxy");
 
                     if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
 
@@ -622,25 +604,35 @@ namespace DevProxyApp
 
         // Diagnostic traffic must never block CONNECT, EOF propagation or slot
         // cleanup on a slow disk/UI. Journals continue to use synchronous Save.
-        static readonly System.Collections.Concurrent.BlockingCollection<string> traces = new System.Collections.Concurrent.BlockingCollection<string>(256);
+        static readonly System.Collections.Concurrent.BlockingCollection<Tuple<DateTime, string>> traces =
+            new System.Collections.Concurrent.BlockingCollection<Tuple<DateTime, string>>(256);
         static int traceWriter;
         public static void Trace(string message) {
+            var entry = Tuple.Create(DateTime.Now, message);
             if(Interlocked.CompareExchange(ref traceWriter,1,0)==0) {
                 try {
-                    var writer=new Thread(()=>{foreach(string item in traces.GetConsumingEnumerable())try{Log(item);}catch{}});
+                    var writer=new Thread(()=>{
+                        foreach (var trace in traces.GetConsumingEnumerable())
+                            try { WriteEntry(trace.Item1, trace.Item2); } catch { }
+                    });
                     writer.IsBackground=true;writer.Name="Dagami diagnostic log";writer.Start();
                 }catch{Interlocked.Exchange(ref traceWriter,0);return;}
             }
-            traces.TryAdd(message); // Drop diagnostics under overload, never network data.
+            traces.TryAdd(entry); // Drop diagnostics under overload, never network data.
         }
 
         public static void Log(string msg)
+        {
+            WriteEntry(DateTime.Now, msg);
+        }
+
+        private static void WriteEntry(DateTime timestamp, string msg)
 
         {
 
             msg = BugReports.Clean(Redact(msg));
 
-            string line = string.Format("[{0}] {1}", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), msg);
+            string line = string.Format("[{0}] {1}", timestamp.ToString("yyyy-MM-dd HH:mm:ss"), msg);
 
             lock (_lock)
 
@@ -663,11 +655,12 @@ namespace DevProxyApp
 
             }
 
-            if (OnLog != null)
+            var notify = OnLog;
+            if (notify != null)
 
             {
 
-                try { OnLog(msg); } catch { }
+                try { notify(timestamp, msg); } catch { }
 
             }
 
@@ -786,6 +779,7 @@ namespace DevProxyApp
         private static int _connectionSequence;
 
         private int _activeConnections;
+        private long _totalConnections, _establishedTunnels;
         internal sealed class AntigravityApiPeer
         {
             internal long Sequence;
@@ -811,10 +805,11 @@ namespace DevProxyApp
             return peers;
         }
 
-        private void NoteAntigravityApiConnection(string authority, int pid, IPAddress smartDnsAddress, DnsEndpoint dnsSource)
+        internal bool IsManagedRoute { get { return _managed != null; } }
+
+        private void NoteAntigravityApiConnection(Uri destination, int pid, IPAddress smartDnsAddress, DnsEndpoint dnsSource)
         {
-            if (authority.Equals("cloudcode-pa.googleapis.com:443", StringComparison.OrdinalIgnoreCase) ||
-                authority.Equals("daily-cloudcode-pa.googleapis.com:443", StringComparison.OrdinalIgnoreCase))
+            if (destination.Port == 443 && IsCloudCodeApiHost(destination.Host))
             {
                 lock (_routeLock)
                 {
@@ -830,6 +825,8 @@ namespace DevProxyApp
         private readonly SemaphoreSlim _connectionSlots = new SemaphoreSlim(MaximumConcurrentConnections);
 
         public int ActiveConnections {get{return Interlocked.CompareExchange(ref _activeConnections,0,0);}}
+        public long TotalConnections {get{return Interlocked.Read(ref _totalConnections);}}
+        public long EstablishedTunnels {get{return Interlocked.Read(ref _establishedTunnels);}}
 
         public int BoundPort { get; private set; }
         internal string SelectedDnsProvider { get; private set; }
@@ -1038,6 +1035,7 @@ namespace DevProxyApp
         {
 
             Interlocked.Increment(ref _activeConnections);
+            Interlocked.Increment(ref _totalConnections);
 
             TcpClient client = (TcpClient)state;
 
@@ -1139,6 +1137,7 @@ namespace DevProxyApp
 
                         // needs a 200 before the inner HTTP request and response.
 
+                        Interlocked.Increment(ref _establishedTunnels);
                         byte[] established=Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n");
 
                         clientStream.Write(established,0,established.Length);clientStream.Flush();tunnelEstablished=true;
@@ -1189,6 +1188,7 @@ namespace DevProxyApp
                             (input,output)=>Relay(input,output,client,upstream,connection),()=>tunnelEstablished=true);
                         return;
                     }
+                    Interlocked.Increment(ref _establishedTunnels);
                     byte[] localOk=Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n");
                     clientStream.Write(localOk,0,localOk.Length);clientStream.Flush();tunnelEstablished=true;
                     if(initialLocal.Length>0)localStream.Write(initialLocal,0,initialLocal.Length);
@@ -1248,7 +1248,7 @@ namespace DevProxyApp
 
                     string host = colon > 0 ? target.Substring(0, colon) : target;
 
-                    if (_scopedDns != null && ScopedDnsResolver.IsScoped(host, _upstreamHost == null))
+                    if (_scopedDns != null && ScopedDnsResolver.IsApplicationScoped(host, _upstreamHost == null))
 
                     {
 
@@ -1342,13 +1342,14 @@ namespace DevProxyApp
 
                     {
 
+                        Interlocked.Increment(ref _establishedTunnels);
                         byte[] success = Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n");
 
                         clientStream.Write(success, 0, success.Length); clientStream.Flush();
 
                         tunnelEstablished = true;
 
-                        NoteAntigravityApiConnection(target, peerPid, dnsEndpoint, dnsSource);
+                        NoteAntigravityApiConnection(requestDestination, peerPid, dnsEndpoint, dnsSource);
                         if (bodyOffset < totalRead) upstreamStream.Write(buffer, bodyOffset, totalRead - bodyOffset);
 
                         if (routedHost != null) lock (_routeLock)
@@ -1375,9 +1376,10 @@ namespace DevProxyApp
                     Uri destination = HttpDestination(method, target, headerText);
                     UpstreamProxyDiagnostics.ConnectSocks(upstreamStream, _socksProxy, destination.IdnHost, destination.Port);
                     if (method.Equals("CONNECT", StringComparison.OrdinalIgnoreCase)) {
+                        Interlocked.Increment(ref _establishedTunnels);
                         byte[] success = Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n");
                         clientStream.Write(success, 0, success.Length); clientStream.Flush(); tunnelEstablished = true;
-                        NoteAntigravityApiConnection(target, peerPid, null, null);
+                        NoteAntigravityApiConnection(requestDestination, peerPid, null, null);
                         if (bodyOffset < totalRead) upstreamStream.Write(buffer, bodyOffset, totalRead - bodyOffset);
                         Relay(clientStream, upstreamStream, client, upstream, connection); relaying = true; return;
                     }
@@ -1462,6 +1464,7 @@ namespace DevProxyApp
 
                         }
 
+                        Interlocked.Increment(ref _establishedTunnels);
                         byte[] okBytes = Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n");
 
                         clientStream.Write(okBytes, 0, okBytes.Length);
@@ -1470,7 +1473,7 @@ namespace DevProxyApp
 
                         tunnelEstablished = true;
 
-                        NoteAntigravityApiConnection(target, peerPid, null, null);
+                        NoteAntigravityApiConnection(requestDestination, peerPid, null, null);
                         int upstreamHeaderEnd = respText.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4;
 
                         if (upstreamHeaderEnd > 3 && upstreamHeaderEnd < respRead)
@@ -2051,6 +2054,7 @@ namespace DevProxyApp
                 cfg.PublicProxySelected = publicProxy;
                 cfg.UseProxy = true;
                 cfg.UseDagamiDns = false;
+                cfg.SetProxySelectionDraft(publicProxy?"public":"custom",cfg.CustomProxy,cfg.SavedProxyRequireGemini);
             });
         }
         public string SavedProxyMode { get; private set; }
@@ -2075,7 +2079,7 @@ namespace DevProxyApp
         public string EffectiveProxy { get {
             if (!string.IsNullOrEmpty(LastLoadError)) throw new IOException(LastLoadError);
             if (!UseProxy) return "direct";
-            if (MainForm.IsDirectProxyValue(LastProxy)) return "direct";
+            if (ApplicationRuntime.IsDirectProxyValue(LastProxy)) return "direct";
             if (ManagedAccess.IsProfile(LastProxy)) return LastProxy;
             Uri parsed;
             if (!UpstreamProxyDiagnostics.TryParse(LastProxy, out parsed))
@@ -2146,13 +2150,13 @@ namespace DevProxyApp
 
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
-            configDir = Path.Combine(appData, "devproxy");
+            configDir = WindowsCli.StateDirectory ?? Path.Combine(appData, "devproxy");
 
             configFile = Path.Combine(configDir, "config.json");
 
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
-            localConfigDir = Path.Combine(localAppData, "devproxy");
+            localConfigDir = WindowsCli.StateDirectory ?? Path.Combine(localAppData, "devproxy");
 
             localConfigFile = Path.Combine(localConfigDir, "config.json");
 
@@ -2201,11 +2205,8 @@ namespace DevProxyApp
                 return;
             }
 
-            if (UseProxy && string.IsNullOrWhiteSpace(LastProxy)) {
-                LastProxy = ManagedAccess.Profile;
-                UseProxy = true;
-                UseDagamiDns = false;
-            }
+            // Old settings without a source should start on the system route.
+            if (string.IsNullOrWhiteSpace(LastProxy)) LastProxy = "direct";
 
             // Ensure baseline presets exist in profiles
 
@@ -4063,6 +4064,7 @@ namespace DevProxyApp
 
     }
 
+#if !DAGAMI_CLI
     public partial class MainForm : Form
 
     {
@@ -4203,13 +4205,13 @@ namespace DevProxyApp
 
         {
 
-            Logger.OnLog = (msg) => {
+            Logger.OnLog = (timestamp, message) => {
 
                 lock (_logLock)
 
                 {
 
-                    _logQueue.Add(msg);
+                    _logQueue.Add(timestamp.ToString("HH:mm:ss") + " " + message);
 
                     if (_logQueue.Count > 1000) _logQueue.RemoveAt(0);
                     if (!_showNativeLog || _logUpdateQueued || !IsHandleCreated || IsDisposed) return;
@@ -4282,7 +4284,7 @@ namespace DevProxyApp
                 string proxyUrl = candidate == null ? settings.EffectiveProxy : candidate.Proxy ?? "direct";
                 string dnsHost = candidate == null ? (settings.UseDagamiDns ? settings.DnsHost : null) : candidate.Dns;
                 if (ManagedAccess.IsProfile(proxyUrl) && !ManagedAccess.HasActiveDevice()) return;
-                if (IsDirectProxyValue(proxyUrl)) proxyUrl = "direct";
+                if (ApplicationRuntime.IsDirectProxyValue(proxyUrl)) proxyUrl = "direct";
 
                 if (UpstreamProxyDiagnostics.IsDnsEndpointMistakenForProxy(proxyUrl))
 
@@ -4487,7 +4489,9 @@ namespace DevProxyApp
                 string localProxy = "http://127.0.0.1:" + _bridgePort;
                 if(reuse&&session.PrivateBridge!=null)localProxy="http://127.0.0.1:"+session.PrivateBridge.BoundPort;
                 else if(gemini) {
-                    pendingBridge=AppProxyPolicy.CreateGeminiBridge(target,ConfigManager.Instance.UseProxy,ConfigManager.Instance.EffectiveProxy);
+                    var route=ConfigManager.Instance;
+                    pendingBridge=AppProxyPolicy.CreateGeminiBridge(target,route.UseProxy,route.EffectiveProxy,
+                        route.UseDagamiDns?route.DnsHost:null);
                     if(pendingBridge!=null)localProxy="http://127.0.0.1:"+pendingBridge.BoundPort;
                 }
 
@@ -4664,28 +4668,6 @@ namespace DevProxyApp
 
         }
 
-        private static string StableTargetId(string exePath)
-
-        {
-
-            byte[] bytes = Encoding.UTF8.GetBytes(Path.GetFullPath(exePath).ToLowerInvariant());
-
-            using (SHA256 sha = SHA256.Create())
-
-            {
-
-                byte[] hash = sha.ComputeHash(bytes);
-
-                var sb = new StringBuilder("custom-");
-
-                for (int i = 0; i < 8; i++) sb.Append(hash[i].ToString("x2"));
-
-                return sb.ToString();
-
-            }
-
-        }
-
         private bool CheckProxyConnection(string proxyUrl)
 
         {
@@ -4809,4 +4791,5 @@ namespace DevProxyApp
 
     }
 
+#endif
 }

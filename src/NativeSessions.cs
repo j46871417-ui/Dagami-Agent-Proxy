@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 
 namespace DevProxyApp
 {
+#if !DAGAMI_CLI
     public sealed class NativeSession : IDisposable {
         // Keep GUI applications alive if the proxy process crashes. Explicit
         // session disposal still terminates the job and its descendants.
@@ -92,6 +93,7 @@ namespace DevProxyApp
             Dispose();
         }
     }
+#endif
     public static class NativeAppPatcher {
         static void RestoreFiles(Dictionary<string,byte[]> files) {
             var failures=new List<string>();
@@ -207,6 +209,7 @@ namespace DevProxyApp
             }
         }
     }
+#if !DAGAMI_CLI
     public partial class MainForm
     {
         internal string InitialShortcutKey;
@@ -335,4 +338,5 @@ namespace DevProxyApp
             return null;
         }
     }
+#endif
 }

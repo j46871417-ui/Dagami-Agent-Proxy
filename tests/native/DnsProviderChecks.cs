@@ -27,18 +27,33 @@ class DnsProviderChecks {
   var current=DnsProviders.ForServer(url);
   Assert(current.Length==1&&current[0].Address=="1.1.1.1"&&current[0].Host=="resolver.fixture.net"&&current[0].Path=="/query"&&
    current[0].Provider=="catalogue/test","Only locally verified DoH addresses should enter the catalogue");
+  var serviceSpec=shared.GetMethod("ServiceSpec",methods);
+  var sameSpec=shared.GetMethod("SameServiceSpec",methods);
+  string pinned=(string)serviceSpec.Invoke(null,new object[]{url});
+  Assert(pinned==url+"#1.1.1.1"&&DnsProviders.ForServer(pinned)[0].Host=="resolver.fixture.net",
+   "Windows service loses the verified bootstrap or TLS authority outside the user's catalogue");
+  Assert((bool)sameSpec.Invoke(null,new object[]{url,pinned}),"Installed encrypted DNS could not be reused");
   string saved=File.ReadAllText(cache);
   update("{\"Version\":2}",ep=>true);
   Assert(File.ReadAllText(cache)==saved,"An invalid update overwrote the last verified copy");
   update(json,ep=>false);
   Assert(DnsProviders.ForServer(url)[0].Address=="1.1.1.1","Temporary outage erased the last verified address");
   string changed=json.Replace("https://resolver.fixture.net/query","tls://resolver.fixture.net:853");
+  update(changed,ep=>false);
+  var pending=DnsBenchmarkEngine.GetDefaultProfiles().Find(profile=>profile.Id=="catalogue/test");
+  Assert(pending!=null&&pending.Template==new Uri("tls://resolver.fixture.net:853").AbsoluteUri&&pending.Servers.Length==0,
+   "A published DoT profile without verified addresses is missing from the benchmark");
   update(changed,ep=>ep.Address=="8.8.8.8");
   var dot=DnsProviders.ForServer("tls://resolver.fixture.net:853");
   Assert(dot.Length==1&&dot[0].Port==853&&dot[0].Protocol=="TLS"&&dot[0].Address=="8.8.8.8","DoT changed authority or ignored the updated address");
+  var ready=DnsBenchmarkEngine.GetDefaultProfiles().Find(profile=>profile.Id=="catalogue/test");
+  Assert(ready.Endpoints.Length==1&&ready.Endpoints[0].Protocol=="TLS"&&ready.Servers[0]=="8.8.8.8",
+   "The DNS benchmark did not pick up the new transport and verified address");
   update("{\"Version\":1,\"Providers\":[]}",ep=>true);
   var options=(Array)shared.GetMethod("Options",methods).Invoke(null,null);
   Assert(options.Length==0,"A removed DNS provider remained available for selection");
+  Assert(!DnsBenchmarkEngine.GetDefaultProfiles().Exists(profile=>profile.Id=="catalogue/test"),
+   "A removed DNS provider remained in the benchmark");
  }
  static byte[] Profile(string provider,params string[] addresses){var values=new StringBuilder();foreach(string address in addresses)values.Append("<string>"+address+"</string>");string path=provider=="magicdns"?"/rpc":"/dns-query";return Encoding.UTF8.GetBytes("<?xml version='1.0'?><!DOCTYPE plist PUBLIC '-//Apple//DTD PLIST 1.0//EN' 'http://www.apple.com/DTDs/PropertyList-1.0.dtd'><plist><dict><key>PayloadContent</key><array><dict><key>DNSSettings</key><dict><key>DNSProtocol</key><string>HTTPS</string><key>ServerURL</key><string>https://"+DnsProviders.HostFor(provider)+path+"</string><key>ServerAddresses</key><array>"+values+"</array></dict></dict></array></dict></plist>");}
  static byte[] ReadHttp(string response){try{return (byte[])typeof(DnsHttpsTransport).GetMethod("ReadResponse",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{new MemoryStream(Encoding.ASCII.GetBytes(response)),32,"application/dns-message",Stopwatch.StartNew(),1000,false});}catch(TargetInvocationException error){throw error.InnerException;}}

@@ -109,26 +109,10 @@ func probeHost(ctx context.Context, bridge *Bridge, host string) (int, error) {
 // TLS and CONNECT handling used by the desktop. An HTTP status proves only
 // that the target answered over this route.
 func ProbeOpenAITransport(ctx context.Context, address string, signer managed.ProofSigner, http2 bool) (int, error) {
-	route := &Bridge{}
-	if signer != nil {
-		endpoint, err := managed.Endpoint(address)
-		if err != nil {
-			return 0, err
-		}
-		route.upstream = endpoint
-		route.proof = func(target string) (string, error) {
-			return managed.SignUsing(signer, endpoint.Host, "CONNECT", target)
-		}
-		if http2 {
-			route.h2 = newGatewayHTTP2Transport()
-			defer route.h2.CloseIdleConnections()
-		}
-	} else {
-		upstream, err := ParseProxy(address)
-		if err != nil {
-			return 0, err
-		}
-		route.upstream = upstream
+	route, err := NewClientRoute(address, signer, false, signer != nil && http2, nil)
+	if err != nil {
+		return 0, err
 	}
-	return probeHost(ctx, route, "api.openai.com")
+	defer route.Close()
+	return probeHost(ctx, route.bridge, "api.openai.com")
 }

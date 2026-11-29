@@ -125,6 +125,8 @@ function Get-ProviderDomains([string]$Preset) {
         'claude.com',
         'platform.claude.com',
         'api.anthropic.com',
+        'cursor.com',
+        'api2.cursor.sh',
         'anthropic.com',
         'copilot.microsoft.com',
         'copilot.com',

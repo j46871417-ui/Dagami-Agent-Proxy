@@ -2,12 +2,13 @@
 
 ## Какую сборку открыть
 
-- **Windows:** основной `Dagami-Agent-Proxy-v0.5.0-beta-windows.zip` и
+- **Windows:** основной `Dagami-Agent-Proxy-v0.8.2-windows.zip` и
   отдельный `DagamiAgentProxy.exe` с WinForms. Сохранены прямые разделы
   «Приложения», «Подключение», «DNS и сброс», «Журнал» и «Диагностика».
   Свой HTTP/HTTPS-прокси задаётся на странице подключения. Ручной DNS
   и сброс NRPT доступны на странице DNS.
-- **macOS и Linux:** `Dagami-Portable-<система>-<архитектура>.zip`. Окно
+- **Консольные пакеты 0.8.2.** В Windows запустите `DagamiCli.exe`, в Linux и macOS — `./DagamiCli`. Выбор архива описан в [руководстве](docs/USER_GUIDE.md).
+- **Отдельные графические сборки macOS и Linux из исходного кода:** `Dagami-Portable-<система>-<архитектура>.zip`. Окно
   использует системные контролы AppKit на macOS или GTK 3 на Linux.
 - **Только маршрутизация:** `Dagami-Routing-<система>-<архитектура>.zip`.
   Использует Win32, AppKit или GTK 3. В этот пакет входят профили, запуск

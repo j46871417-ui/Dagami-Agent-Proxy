@@ -20,11 +20,11 @@ type button struct {
 type field struct{ label, value string }
 
 type view struct {
-	title, detail, report string
-	items                 []string
-	selected              int
-	fields                []field
-	nav, actions          []button
+	title, detail, report     string
+	items, itemIDs, itemPaths []string
+	selected                  int
+	fields                    []field
+	nav, actions              []button
 }
 
 type window interface {
@@ -49,22 +49,40 @@ func RunLaunch(c *portable.Controller, page, launch string) error {
 	defer c.SetRemoteLaunchCallback(nil)
 	return runWindow(func(w window) {
 		d := &desktop{window: w, controller: c, ctx: ctx, page: page, preview: c.Snapshot().Preview}
-		c.SetRemoteLaunchCallback(func(err error) {
-			w.post(func() {
-				if activation, ok := w.(interface{ activate() }); ok {
-					activation.activate()
-				}
-				if err != nil {
-					d.report("Запуск через Dagami", portable.Redact(err.Error()))
-				} else if d.page == "apps" {
-					d.render()
-				}
+		start := func() {
+			c.SetRemoteLaunchCallback(func(err error) {
+				w.post(func() {
+					if activation, ok := w.(interface{ activate() }); ok {
+						activation.activate()
+					}
+					if err != nil {
+						d.report("Запуск через Dagami", portable.Redact(err.Error()))
+					} else if d.page == "apps" {
+						d.render()
+					}
+				})
 			})
-		})
-		d.render()
-		if launch != "" {
-			d.run("Запуск приложения", func() (string, error) { return "", c.Launch(launch) })
+			d.render()
+			if launch != "" {
+				d.run("Запуск приложения", func() (string, error) { return "", c.Launch(launch) })
+			}
 		}
+		if d.preview || c.TermsAccepted() {
+			start()
+			return
+		}
+		var welcome func(string)
+		welcome = func(detail string) {
+			w.show(view{title: "Условия использования", detail: detail, report: portable.UsageNotice, actions: []button{action("Принять и продолжить", func() {
+				if err := c.AcceptTerms(); err != nil {
+					welcome("Не удалось сохранить выбор: " + portable.Redact(err.Error()))
+					return
+				}
+				start()
+			})}})
+		}
+		welcome("")
+
 	})
 }
 func RunRecovery(dir string) error {
@@ -157,7 +175,7 @@ func (d *desktop) confirm(title, detail string, fn func()) {
 }
 
 func (d *desktop) apps(snapshot portable.Snapshot) {
-	v := view{title: "Приложения", detail: "Выберите программу и запустите её через активный профиль. Перед первым запуском закройте уже открытую IDE. Ключ нужен только для прокси Dagami."}
+	v := view{title: "Приложения", detail: "Выберите программу и запустите её через активный профиль. Перед первым запуском закройте уже открытую IDE."}
 	sessions := make(map[string]portable.SessionInfo, len(snapshot.Sessions))
 	for _, session := range snapshot.Sessions {
 		sessions[session.App] = session
@@ -172,6 +190,8 @@ func (d *desktop) apps(snapshot portable.Snapshot) {
 			status = fmt.Sprintf("Запущено · PID %d", session.PID)
 		}
 		v.items = append(v.items, app.Name+"  ·  "+status)
+		v.itemIDs = append(v.itemIDs, app.ID)
+		v.itemPaths = append(v.itemPaths, app.Path)
 	}
 	withApp := func(label string, fn func(portable.App)) button {
 		return button{label, func(i int, _ []string) {
@@ -184,6 +204,8 @@ func (d *desktop) apps(snapshot portable.Snapshot) {
 		withApp("Запустить через Dagami", func(app portable.App) {
 			if app.Path == "" {
 				d.appEditor(app)
+			} else if app.Console && snapshot.OS == "darwin" {
+				d.run("Открываем Terminal", func() (string, error) { return "", d.controller.LaunchTerminal(app.ID) })
 			} else if app.Console {
 				d.report("Запуск CLI", "Откройте терминал в папке Dagami и выполните:\n\n./DagamiAgentProxy run "+app.ID+" -- --help\n\nУберите --help для интерактивного запуска.")
 			} else {
@@ -195,6 +217,8 @@ func (d *desktop) apps(snapshot portable.Snapshot) {
 				d.confirm("Завершить «"+app.Name+"»?", "Сохраните работу в приложении перед остановкой.", func() {
 					d.run("Завершение сессии", func() (string, error) { return "", d.controller.Stop(session.ID) })
 				})
+			} else {
+				d.report(app.Name, "У приложения нет активной сессии Dagami.")
 			}
 		}),
 		withApp("Изменить путь", d.appEditor),
@@ -202,8 +226,8 @@ func (d *desktop) apps(snapshot portable.Snapshot) {
 		action("Обновить", d.render),
 	}
 	if snapshot.OS == "linux" || snapshot.OS == "darwin" {
-		v.actions = append([]button{
-			withApp("Пропатчить", func(app portable.App) {
+		v.actions = append(v.actions,
+			withApp("Создать ярлык", func(app portable.App) {
 				d.run("Подготовка обычного запуска", func() (string, error) {
 					path, err := d.controller.EnableLauncher(app.ID)
 					if err != nil {
@@ -212,27 +236,20 @@ func (d *desktop) apps(snapshot portable.Snapshot) {
 					return "Создан отдельный запуск: " + path + "\nОригинал приложения не менялся. Используйте этот запуск для подключения через Dagami.", nil
 				})
 			}),
-			withApp("Отменить патч", func(app portable.App) {
+			withApp("Убрать ярлык", func(app portable.App) {
 				d.confirm("Отменить управляемый запуск?", "Оригинал приложения и ваши аккаунты сохранятся.", func() {
 					d.run("Отмена подготовки", func() (string, error) { return "", d.controller.RestoreLauncher(app.ID) })
 				})
 			}),
-		}, v.actions...)
-		needsRepair := false
-		for _, app := range snapshot.State.Apps {
-			if d.controller.LauncherStatus(app.ID).Issue != "" {
-				needsRepair = true
-				break
-			}
-		}
-		if needsRepair {
+		)
+		if d.controller.LauncherRepairNeeded(snapshot.State.Apps) {
 			v.actions = append(v.actions, withApp("Проверить и восстановить", func(app portable.App) {
 				d.run("Проверка запуска", func() (string, error) { return d.controller.EnableLauncher(app.ID) })
 			}))
 		}
 	}
 	if !snapshot.RoutingOnly {
-		v.actions = append(v.actions, withApp("Проверить backend", func(app portable.App) {
+		v.actions = append(v.actions, withApp("Диагностика приложения", func(app portable.App) {
 			d.run("Диагностика backend", func() (string, error) { return reportValue(d.controller.InspectApp(app.ID)) })
 		}))
 	}

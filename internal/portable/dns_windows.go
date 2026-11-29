@@ -4,7 +4,6 @@ package portable
 
 import (
 	"context"
-	_ "embed"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -15,10 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
-)
 
-//go:embed system_dns.ps1
-var systemDNS []byte
+	"dagami.local/agentproxy/src"
+)
 
 func psPath() string {
 	return filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -58,7 +56,7 @@ func dnsChange(ctx context.Context, dir, operation, server, iface string) (strin
 	}
 	script := filepath.Join(job, "dns.ps1")
 	result := filepath.Join(job, "result.txt")
-	if e := atomicWrite(script, systemDNS, 0600); e != nil {
+	if e := atomicWrite(script, []byte(resources.SystemDNS), 0600); e != nil {
 		return "", e
 	}
 	// Existing DNS engine owns backups, transactional verification and rollback.

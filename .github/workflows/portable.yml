@@ -13,18 +13,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: go run ./cmd/dagami-build audit
-      - name: Build and test portable client
+      - name: Build and exercise the native terminal package
         if: runner.os != 'Windows'
-        run: go run ./cmd/dagami-build -test -source
+        run: go run ./cmd/dagami-build -release -test -source -cli-checks
       - name: Build and test Windows variants
         if: runner.os == 'Windows'
-        run: go run ./cmd/dagami-build -test -source -windows-native -native-checks
+        run: go run ./cmd/dagami-build -release -test -source -windows-native -native-checks -cli-checks
       - uses: actions/upload-artifact@v4
         with:
           name: dagami-agent-proxy-${{ matrix.os }}
           path: |
             dist-portable/native-next/*.zip
             dist-portable/native-next/DagamiAgentProxy.exe
+            dist-portable/native-next/DagamiCli.exe
             dist-portable/native-next/SHA256SUMS.json
             dist-portable/native-next/SHA256SUMS.txt
           if-no-files-found: error

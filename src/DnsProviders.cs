@@ -98,6 +98,12 @@ namespace DevProxyApp {
   }
 
   public static DnsEndpoint[] AllBuiltInEndpoints(){
+   var list=new List<DnsEndpoint>(BuiltInEndpoints());
+   foreach(var provider in DnsCatalogue.Options())list.AddRange(provider.Endpoints());
+   return list.ToArray();
+  }
+
+  internal static DnsEndpoint[] BuiltInEndpoints(){
    var list=new List<DnsEndpoint>(Snapshot());
    var seeds=BuiltInExtraSeeds();
    DnsEndpoint[] learned;lock(Sync)learned=namedEndpoints.ToArray();
@@ -105,7 +111,6 @@ namespace DevProxyApp {
     var verified=Array.FindAll(learned,x=>x.Provider==provider);
     list.AddRange(verified.Length>0?verified:Array.FindAll(seeds,x=>x.Provider==provider));
    }
-   foreach(var provider in DnsCatalogue.Options())list.AddRange(provider.Endpoints());
    return list.ToArray();
   }
 
@@ -589,7 +594,7 @@ namespace DevProxyApp {
     }
     if(download==null&&verify==null){
      RefreshNamedEndpoints(LookupNamedAddresses,VerifyEndpoint);
-     RefreshSharedCatalogue();
+     EnsureSharedCatalogue();
      try{ProbeAllBuiltIn();}catch{}
     }else{
      lock(Sync){lastCheckedUtc=DateTime.UtcNow;lastError=errors.Count==0?null:string.Join(", ",errors.ToArray());}
@@ -607,6 +612,7 @@ namespace DevProxyApp {
    }
   }
   internal static void RefreshSharedCatalogue(){DnsCatalogue.Refresh(null,VerifyEndpoint);}
+  internal static void EnsureSharedCatalogue(){DnsCatalogue.RefreshIfStale(VerifyEndpoint);}
   static void Load(){try{
    if(!File.Exists(cachePath)||new FileInfo(cachePath).Length>32768)return;
    var json=new JavaScriptSerializer{MaxJsonLength=32768};var saved=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(cachePath));

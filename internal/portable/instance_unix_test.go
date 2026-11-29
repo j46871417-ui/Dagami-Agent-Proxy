@@ -33,3 +33,31 @@ func TestInstanceForwardsLaunchAndRecovery(t *testing.T) {
 		t.Fatalf("running instance failed recovery: %+v %v", report, err)
 	}
 }
+
+func TestDesktopLoadsLatestProfileAfterLock(t *testing.T) {
+	dir := t.TempDir()
+	desktop, err := NewController(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := LockSettings(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli, err := NewController(dir, false)
+	if err == nil {
+		err = cli.SaveProfile("fixture", "http://127.0.0.1:9")
+	}
+	lock.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err := StartInstance(desktop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.Close()
+	if desktop.Snapshot().State.Active != cli.Snapshot().State.Active {
+		t.Fatal("desktop kept old profile")
+	}
+}

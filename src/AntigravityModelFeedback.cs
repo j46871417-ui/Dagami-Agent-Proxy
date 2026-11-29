@@ -113,7 +113,9 @@ namespace DevProxyApp
                     {
                         position = new Position { Created = created };
                         _positions[path] = position;
-                        if (baseline || !truncated && created < _since.ToUniversalTime())
+                        // A rotated log can retain an older creation time on Windows.
+                        // Parse filters entries by their own timestamps.
+                        if (baseline)
                         {
                             position.Offset = length;
                             if (length > 0)

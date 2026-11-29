@@ -229,7 +229,7 @@ namespace DevProxyApp
                 if (!found && autoCreateShortcut) {
                     found = EnsureShortcutExists(target, roots,template);
                 }
-                if (!found) throw new InvalidOperationException("Обычные ярлыки приложения не найдены на рабочем столе, в меню «Пуск» и закреплениях. Создайте обычный ярлык приложения и повторите «Пропатчить». Изменения не внесены.");
+                if (!found) throw new InvalidOperationException("Обычные ярлыки приложения не найдены на рабочем столе, в меню «Пуск» и закреплениях. Создайте обычный ярлык приложения и повторите «Настроить запуск». Изменения не внесены.");
                 bool preparationStarted = false;
                 try {
                     preparationStarted = true; prepare();

@@ -5,6 +5,35 @@ using System.Xml;
 
 namespace DevProxyApp {
 
+    internal static class FirstRunNotice {
+        internal const string Message = "Dagami Agent Proxy предоставляется как есть (As Is). Работа приложения и отдельных маршрутов в вашей сети не гарантируется.\r\n\r\n"+
+            "По возможности помогают сообщество и автор проекта. Техническая поддержка и ответ на обращение не гарантируются.";
+        static string Acceptance {get {return Path.Combine(WindowsCli.StateDirectory??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DagamiAgentProxy"),"first-run-v1.accepted");}}
+
+        internal static bool Accepted {get {return File.Exists(Acceptance);}}
+
+        internal static void Accept() {
+            string path=Acceptance;
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            using(File.Open(path,FileMode.OpenOrCreate,FileAccess.Write,FileShare.Read)) { }
+        }
+
+#if !DAGAMI_CLI
+        internal static bool Continue(bool unattended) {
+            if(Accepted)return true;
+            if(unattended)return false;
+            if(System.Windows.Forms.MessageBox.Show(Message+"\r\n\r\nПродолжить запуск?", "Перед началом работы",
+               System.Windows.Forms.MessageBoxButtons.OKCancel, System.Windows.Forms.MessageBoxIcon.Information)!=System.Windows.Forms.DialogResult.OK)return false;
+            try {Accept();}
+            catch(IOException error) {Logger.Trace("[First run] "+error.GetType().Name);}
+            catch(UnauthorizedAccessException error) {Logger.Trace("[First run] "+error.GetType().Name);}
+            return true;
+        }
+#endif
+
+    }
+
     public static class WindowsExecutionContext {
         [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
         [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);

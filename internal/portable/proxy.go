@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dagami.local/agentproxy/internal/managed"
@@ -24,6 +25,7 @@ import (
 type Bridge struct {
 	listener net.Listener
 	upstream *url.URL
+	dialer   *net.Dialer
 	proof    func(string) (string, error)
 	h2       *http.Transport
 	slots    chan struct{}
@@ -31,8 +33,20 @@ type Bridge struct {
 	peers    map[net.Conn]bool
 	closed   bool
 	wg       sync.WaitGroup
+	accepted atomic.Uint64
+	active   atomic.Int32
+	outbound atomic.Uint64
 }
 
+type BridgeStats struct {
+	Accepted uint64
+	Active   int32
+	Outbound uint64
+}
+
+func (b *Bridge) Stats() BridgeStats {
+	return BridgeStats{b.accepted.Load(), b.active.Load(), b.outbound.Load()}
+}
 func ParseProxy(raw string) (*url.URL, error) {
 	if raw == "direct" || raw == "" {
 		return nil, nil
@@ -135,10 +149,16 @@ func (b *Bridge) accept() {
 		if !b.track(c) {
 			return
 		}
+		b.accepted.Add(1)
 		select {
 		case b.slots <- struct{}{}:
 			b.wg.Add(1)
-			go func() { defer b.wg.Done(); defer func() { <-b.slots; b.drop(c) }(); b.serve(c) }()
+			b.active.Add(1)
+			go func() {
+				defer b.wg.Done()
+				defer func() { <-b.slots; b.drop(c); b.active.Add(-1) }()
+				b.serve(c)
+			}()
 		default:
 			c.SetWriteDeadline(time.Now().Add(time.Second))
 			io.WriteString(c, "HTTP/1.1 503 Busy\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
@@ -214,6 +234,7 @@ func (b *Bridge) serve(c net.Conn) {
 	if !b.track(upstream) {
 		return
 	}
+	b.outbound.Add(1)
 	defer b.drop(upstream)
 	if req.Method != "CONNECT" {
 		req.RequestURI = ""
@@ -259,7 +280,10 @@ func (b *Bridge) dial(ctx context.Context, host string, port int) (net.Conn, err
 }
 
 func (b *Bridge) dialOnce(ctx context.Context, host string, port int) (net.Conn, error) {
-	d := net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second, FallbackDelay: 200 * time.Millisecond}
+	d := b.dialer
+	if d == nil {
+		d = &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second, FallbackDelay: 200 * time.Millisecond}
+	}
 	if b.upstream == nil {
 		return d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	}
@@ -276,7 +300,7 @@ func (b *Bridge) dialOnce(ctx context.Context, host string, port int) (net.Conn,
 	var c net.Conn
 	var e error
 	if b.proof != nil {
-		c, e = managed.DialGatewayTLS(ctx, "tcp", endpoint)
+		c, e = managed.DialGatewayUsing(ctx, "tcp", endpoint, "", b.dialer)
 	} else {
 		c, e = d.DialContext(ctx, "tcp", endpoint)
 	}

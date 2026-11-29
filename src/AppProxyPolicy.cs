@@ -5,10 +5,10 @@ using System.Collections.Generic;
 
 namespace DevProxyApp {
     public static class AppProxyPolicy {
-        public static LocalProxyBridge CreateGeminiBridge(AppTarget target,bool useProxy,string upstream) {
-            if(!IsGemini(target)||!useProxy||MainForm.IsDirectProxyValue(upstream))return null;
+        public static LocalProxyBridge CreateGeminiBridge(AppTarget target,bool useProxy,string upstream,string dns=null) {
+            if(!IsGemini(target)||!useProxy||ApplicationRuntime.IsDirectProxyValue(upstream))return null;
             var bridge=new LocalProxyBridge();
-            if(!bridge.Start(0,upstream,null)){bridge.Dispose();throw new IOException("Не удалось открыть отдельный мост Gemini через внешний прокси.");}
+            if(!bridge.Start(0,upstream,dns)){bridge.Dispose();throw new IOException("Не удалось открыть отдельный мост Gemini через внешний прокси.");}
             return bridge;
         }
         public static string ManagedChromiumArguments(string existing, string proxy) {

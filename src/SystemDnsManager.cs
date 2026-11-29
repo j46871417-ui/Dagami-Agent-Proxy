@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+#if !DAGAMI_CLI
 using System.Drawing;
+#endif
 using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -13,7 +15,9 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+#if !DAGAMI_CLI
 using System.Windows.Forms;
+#endif
 
 namespace DevProxyApp
 {
@@ -316,6 +320,7 @@ namespace DevProxyApp
         }
     }
 
+#if !DAGAMI_CLI
     public sealed class SystemDnsForm : Form
     {
         readonly TextBox _server = new TextBox { Text = DnsProviders.MagicDnsHost, Dock = DockStyle.Fill };
@@ -417,4 +422,5 @@ namespace DevProxyApp
             });
         }
     }
+#endif
 }

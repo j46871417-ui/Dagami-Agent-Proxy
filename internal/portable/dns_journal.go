@@ -53,7 +53,7 @@ func changeUnixDNS(ctx context.Context, dir, platform, operation, server, iface 
 			return "", err
 		}
 		var backup dnsBackup
-		if json.Unmarshal(raw, &backup) != nil || backup.Version != 1 || backup.OS != platform || !validDNSInterface(backup.Interface) || net.ParseIP(backup.Applied) == nil || len(backup.Before) > 32 {
+		if json.Unmarshal(raw, &backup) != nil || backup.Version != 1 || backup.OS != platform || !validDNSInterface(backup.Interface) || net.ParseIP(backup.Applied) == nil {
 			return "", errors.New("журнал DNS повреждён или относится к другой системе")
 		}
 		before, err := normalizeDNS(backup.Before)
@@ -111,6 +111,9 @@ func changeUnixDNS(ctx context.Context, dir, platform, operation, server, iface 
 	data, err := json.MarshalIndent(backup, "", "  ")
 	if err != nil {
 		return "", err
+	}
+	if len(data) > 32768 {
+		return "", errors.New("список прежних DNS слишком велик для журнала; запись отменена")
 	}
 	if err = atomicWrite(path, data, 0600); err != nil {
 		return "", err

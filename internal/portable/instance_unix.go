@@ -58,6 +58,15 @@ func StartInstance(c *Controller) (*Instance, error) {
 	if e != nil {
 		return nil, e
 	}
+	// Another command may have saved a different profile since GUI startup.
+	current, e := NewController(c.dir, false)
+	if e != nil {
+		instance.Close()
+		return nil, e
+	}
+	c.mu.Lock()
+	c.state = current.state
+	c.mu.Unlock()
 	path, e := instancePath(c.dir)
 	if e != nil {
 		instance.Close()

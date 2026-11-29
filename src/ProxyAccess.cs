@@ -1,7 +1,9 @@
 using System;
 using System.IO;
+#if !DAGAMI_CLI
 using System.Drawing;
 using System.Windows.Forms;
+#endif
 using System.Diagnostics;
 using System.Threading.Tasks;
 
@@ -23,6 +25,7 @@ namespace DevProxyApp {
         }
     }
 
+#if !DAGAMI_CLI
     public sealed class ProxyKeyForm : Form {
         readonly TextBox _keyBox;
         readonly Label _errorLabel;
@@ -230,10 +233,7 @@ namespace DevProxyApp {
                         return;
                     }
                     if(_activateRoute)ProxyAccess.ConnectDevice(device);
-                    else device.Commit(()=>{
-                        var config=ConfigManager.Instance;
-                        config.SaveProxySelection("key",config.SelectedProxyAddress,config.SavedProxyRequireGemini);
-                    });
+                    else device.Commit(()=>{});
                     ManagedAccess.ClearDeferredKey();
                 } else {
                     throw new ArgumentException("Для прокси получите ключ DAGAMI1- через /key. Приложение работает без активации.");
@@ -255,4 +255,5 @@ namespace DevProxyApp {
             }
         }
     }
+#endif
 }

@@ -5,6 +5,7 @@ package portable
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,5 +47,23 @@ func TestDNSRecoveryAfterFailedCommandAndConflict(t *testing.T) {
 	fail = true
 	if _, err := changeUnixDNS(ctx, dir, "linux", "restore", "", "", read, write); err != nil {
 		t.Fatal("already restored DNS should close the journal", err)
+	}
+}
+
+func TestDNSRestoreLongSavedList(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	before := make([]string, 33)
+	for i := range before {
+		before[i] = fmt.Sprintf("192.0.2.%d", i+1)
+	}
+	servers := slices.Clone(before)
+	read := func(context.Context, string) ([]string, error) { return slices.Clone(servers), nil }
+	write := func(_ context.Context, _ string, target []string) error { servers = slices.Clone(target); return nil }
+	if _, err := changeUnixDNS(ctx, dir, "linux", "apply", "192.0.2.100", "test", read, write); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := changeUnixDNS(ctx, dir, "linux", "restore", "", "", read, write); err != nil || !slices.Equal(servers, before) {
+		t.Fatalf("lost original DNS list: %v", err)
 	}
 }

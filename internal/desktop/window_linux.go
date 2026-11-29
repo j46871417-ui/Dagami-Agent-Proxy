@@ -20,6 +20,7 @@ type gtkAPI struct {
 	border        func(uintptr, uint32)
 	labelNew      func(string) uintptr
 	labelAlign    func(uintptr, float32)
+	widgetTooltip func(uintptr, string)
 	labelWrap     func(uintptr, int32)
 	buttonNew     func(string) uintptr
 	entryNew      func() uintptr
@@ -51,7 +52,7 @@ type gtkAPI struct {
 func loadGTK(handle uintptr) gtkAPI {
 	var g gtkAPI
 	for name, target := range map[string]any{
-		"gtk_init_check": &g.initCheck, "gtk_main": &g.main, "gtk_main_quit": &g.quit,
+		"gtk_widget_set_tooltip_text": &g.widgetTooltip, "gtk_init_check": &g.initCheck, "gtk_main": &g.main, "gtk_main_quit": &g.quit,
 		"gtk_window_new": &g.windowNew, "gtk_window_set_title": &g.windowTitle, "gtk_window_set_default_size": &g.windowSize,
 		"gtk_box_new": &g.boxNew, "gtk_box_pack_start": &g.boxPack,
 		"gtk_container_add": &g.containerAdd, "gtk_container_set_border_width": &g.border,
@@ -76,6 +77,8 @@ type gtkWindow struct {
 	widget, root, list, page uintptr
 	fields                   []uintptr
 	actions                  []button
+	listIDs                  []string
+	savedAppID               string
 	click, dispatch          uintptr
 	queue                    dispatchQueue
 }
@@ -146,9 +149,18 @@ func (w *gtkWindow) buttons(buttons []button) {
 
 func (w *gtkWindow) show(v view) {
 	if w.page != 0 {
+		if w.list != 0 && len(w.listIDs) > 0 {
+			if row := w.listSelected(w.list); row != 0 {
+				index := int(w.rowIndex(row))
+				if index >= 0 && index < len(w.listIDs) {
+					w.savedAppID = w.listIDs[index]
+				}
+			}
+		}
 		w.destroy(w.page)
 	}
 	w.actions, w.fields, w.list = nil, nil, 0
+	w.listIDs = v.itemIDs
 	w.root = w.boxNew(1, 10)
 	w.border(w.root, 20)
 	w.page = w.scrollNew(0, 0)
@@ -161,10 +173,16 @@ func (w *gtkWindow) show(v view) {
 	}
 	if len(v.items) > 0 {
 		w.list = w.listNew()
-		for _, item := range v.items {
+		for i, item := range v.items {
 			label := w.label(item)
 			row := w.boxNew(0, 0)
 			w.border(row, 8)
+			if i < len(v.itemPaths) && v.itemPaths[i] != "" {
+				w.widgetTooltip(row, v.itemPaths[i])
+			}
+			if i < len(v.itemIDs) && v.itemIDs[i] == w.savedAppID {
+				v.selected = i
+			}
 			w.containerAdd(row, label)
 			w.containerAdd(w.list, row)
 		}

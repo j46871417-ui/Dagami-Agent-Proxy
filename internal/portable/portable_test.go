@@ -250,3 +250,24 @@ func TestDefaultRouteOpensWithoutKey(t *testing.T) {
 		t.Fatalf("explicit system route failed: %v", err)
 	}
 }
+
+func TestReadOnlyMigrationAndSaveSize(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	legacy := []byte(`{"version":1,"active":"direct","profiles":[{"id":"direct","proxy":"direct"}]}`)
+	if err := os.WriteFile(path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewController(dir, false)
+	if err != nil || len(c.state.Profiles) != 2 {
+		t.Fatal("migration", err)
+	}
+	c.state.Profiles[0].Name = strings.Repeat("x", maxStateBytes)
+	if err = c.saveLocked(); err == nil {
+		t.Fatal("saved unreadable state")
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil || string(contents) != string(legacy) {
+		t.Fatal("original settings changed", err)
+	}
+}

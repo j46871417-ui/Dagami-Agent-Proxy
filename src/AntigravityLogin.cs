@@ -8,9 +8,11 @@ using System.Net;
 
 using System.Text.RegularExpressions;
 
+#if !DAGAMI_CLI
 using System.Windows.Forms;
 
 
+#endif
 
 namespace DevProxyApp
 
@@ -236,6 +238,7 @@ namespace DevProxyApp
 
 
 
+#if !DAGAMI_CLI
     public partial class MainForm
 
     {
@@ -283,4 +286,5 @@ namespace DevProxyApp
 
     }
 
+#endif
 }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using System.Windows.Forms;
 using DevProxyApp;
 class LocalUiChecks {
@@ -14,6 +15,53 @@ class LocalUiChecks {
  static void Picture(MainForm form, string name) { using (var bitmap = new Bitmap(form.Width, form.Height)) { form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size)); bitmap.Save(name); } }
  static int Buttons(Control parent,string text){int count=0;foreach(Control child in parent.Controls){if(child is Button&&child.Text==text)count++;count+=Buttons(child,text);}return count;}
  static int VisibleButtons(Control parent){int count=0;foreach(Control child in parent.Controls)if(child.Visible){if(child is Button)count++;count+=VisibleButtons(child);}return count;}
+ static void CheckBenchCatalogue(MainForm form) {
+    var table=(BenchTable)Get(form,"_benchTable");
+    var scrollbar=(VScrollBar)table.Controls[0];
+    var catalogue=typeof(DnsProviders).Assembly.GetType("DevProxyApp.DnsCatalogue");
+    const BindingFlags methods=BindingFlags.Static|BindingFlags.NonPublic;
+    string cache=Path.Combine(Path.GetTempPath(),"dagami-ui-catalogue-"+Guid.NewGuid().ToString("N")+".json");
+    catalogue.GetMethod("Initialize",methods).Invoke(null,new object[]{cache});
+    var refresh=catalogue.GetMethod("Refresh",methods);
+    Action<string> publish=json=>{
+     refresh.Invoke(null,new object[]{new Func<byte[]>(()=>Encoding.UTF8.GetBytes(json)),new Func<DnsEndpoint,bool>(ep=>ep.Provider!="catalogue/dns-15")});
+     Application.DoEvents();
+    };
+    try {
+     int original=table.DisplayRows.Length;
+     var profiles=new List<string>();
+     for(int i=0;i<16;i++) profiles.Add("{\"Id\":\"dns-"+i+"\",\"Name\":\"DNS fixture "+i+
+         "\",\"Url\":\"tls://dns"+i+".fixture.net:853\",\"Addresses\":[\"1.1.1.1\"]}");
+     publish("{\"Version\":1,\"Providers\":["+string.Join(",",profiles)+"]}");
+     var rows=table.DisplayRows;
+     Assert(rows.Length==original+16&&scrollbar.Visible,"The open benchmark did not show newly published profiles");
+     Bounds(form);
+     var key=typeof(BenchTable).GetMethod("OnKeyDown",Private);
+     key.Invoke(table,new object[]{new KeyEventArgs(Keys.End)});
+     Assert(scrollbar.Value==scrollbar.Maximum-scrollbar.LargeChange+1&&rows[rows.Length-1].Selected,
+         "End did not reveal the last DNS row");
+     int pending=Array.FindIndex(rows,row=>row.Id=="catalogue/dns-15");
+     Assert(pending>=0,"A published DNS profile without verified addresses is missing");
+     for(int i=rows.Length-1;i>pending;i--)key.Invoke(table,new object[]{new KeyEventArgs(Keys.Up)});
+     Assert(rows[pending].Selected&&table.AccessibleDescription.Contains("Нет проверенных адресов"),
+         "The published DNS profile should explain why it was skipped");
+     Picture(form,"local-bench-catalogue-end.png");
+     key.Invoke(table,new object[]{new KeyEventArgs(Keys.Home)});
+     Assert(scrollbar.Value==0,"Home did not return to the first DNS row");
+     if(SystemInformation.MouseWheelScrollLines!=0) {
+      typeof(BenchTable).GetMethod("OnMouseWheel",Private).Invoke(table,new object[]{new MouseEventArgs(MouseButtons.None,0,100,100,-120)});
+      Assert(scrollbar.Value>0,"The benchmark table does not scroll with the mouse wheel");
+     }
+     int first=scrollbar.Value;
+     typeof(BenchTable).GetMethod("OnMouseClick",Private).Invoke(table,new object[]{new MouseEventArgs(MouseButtons.Left,1,100,scrollbar.Top+1,0)});
+     Assert(rows[first].Selected,"Clicking a DNS row after scrolling selected a different row");
+     publish("{\"Version\":1,\"Providers\":[]}");
+     Assert(table.DisplayRows.Length==original&&scrollbar.Value<=Math.Max(0,scrollbar.Maximum-scrollbar.LargeChange+1),
+         "Deleted providers left stale DNS rows or a stale scroll position");
+    } finally {
+     if(File.Exists(cache))File.Delete(cache);
+    }
+ }
  static void DismissThemeMenu(MainForm form, ContextMenuStrip menu) {
     Assert(menu.Visible,"Theme menu did not open");
     var outside=Message.Create(form.Handle,0x0201,new IntPtr(1),new IntPtr((80<<16)|600));
@@ -42,7 +90,7 @@ class LocalUiChecks {
     var patch=(Button)Get(form,"_patchAppAction");
     var launch=(Button)Get(form,"_primaryAppAction");
     var unpatch=(Button)Get(form,"_unpatchAppAction");
-    Assert(actionRow.Controls.Count==4&&patch.Text=="Пропатчить"&&launch.Text=="Запустить через Dagami"&&unpatch.Text=="Отменить патч"&&repair.Text=="Проверить и восстановить","Application actions are not flat");
+    Assert(actionRow.Controls.Count==4&&actionRow.Controls[0]==launch&&patch.Text=="Настроить запуск"&&launch.Text=="Запустить через Dagami"&&unpatch.Text=="Вернуть запуск"&&repair.Text=="Проверить и восстановить","Application actions are not flat");
     Call(form,"RenderNativeTargets",new List<AppTarget>(),new HashSet<string>(),new Dictionary<string,Bitmap>());
     Assert(VisibleButtons(actionRow)==3&&!patch.Enabled&&!launch.Enabled&&!unpatch.Enabled,"Empty selection exposes invalid actions");
     string installedPath=typeof(MainForm).Assembly.Location;
@@ -72,6 +120,18 @@ class LocalUiChecks {
     Bounds(form); Picture(form, "local-apps.png");
     Assert(form.Controls.Find("BugReportNavigationButton",true).Length==1,"Global report button missing");
     Assert(form.Controls.Find("SaveJournalButton",true).Length==1,"Journal export button missing");
+    var previousLogger=Logger.OnLog;
+    try {
+     Call(form,"InitLogging");
+     Logger.OnLog(new DateTime(2026,11,21,18,40,12),"first journal event");
+     Logger.OnLog(new DateTime(2026,11,21,18,42,34),"second journal event");
+     var journal=(TextBox)Get(form,"_nativeLog");
+     Assert(journal.TextLength==0,"Hidden journal was drawn before opening");
+     Call(form,"ShowFluentPage",3);
+     Assert(journal.Lines.Length>=2&&journal.Lines[0]=="18:40:12 first journal event"&&
+      journal.Lines[1]=="18:42:34 second journal event","Journal replaced event times with the time the page opened");
+     Call(form,"ShowFluentPage",0);
+    } finally { Logger.OnLog=previousLogger; }
     Assert(form.Controls.Find("BlockUpdatesCheckBox",true).Length==1,"Antigravity update blocker checkbox missing");
     Assert(form.Controls.Find("MainStartWithWindowsCheckBox",true).Length==0,"Autostart still duplicated on main screen");
     Assert(form.Controls.Find("MainUseProxyCheckBox",true).Length==0,"Proxy switch still duplicated on main screen");
@@ -111,7 +171,7 @@ class LocalUiChecks {
     var pages=(Panel[])Get(form,"_pageControls");
     Assert(pages.Length==6,"Flat pages are missing");
     var auto=pages[0].Controls.Find("AutomaticAiRouteButton",true);
-    Assert(auto.Length==1&&auto[0].Visible&&auto[0].Text=="Автоматическая разблокировка ИИ"&&
+    Assert(auto.Length==1&&auto[0].Visible&&auto[0].Text=="Подобрать подключение"&&
      (bool)auto[0].GetType().GetProperty("Primary").GetValue(auto[0],null),"Home automatic setup is missing or is not primary");
     Assert(pages[1].Controls.Find("AutomaticAiRouteButton",true).Length==0,"Automatic setup is duplicated in Connection");
     var autoService=(ComboBox)pages[0].Controls.Find("AutomaticAiService",true)[0];
@@ -143,7 +203,16 @@ class LocalUiChecks {
     ((Button)Get(form,"_connectionAction")).PerformClick();Application.DoEvents();
     Assert(pages[1].Visible,"Hero settings button did not open Connection");
     Bounds(form);Picture(form,"dark-connection.png");
-    Assert(pages[1].Controls.Find("ManagedPairLink",true)[0].Visible&&pages[1].Controls.Find("CheckManagedPairLink",true)[0].Visible,"Pairing actions are missing from the connection page");
+    var managedKey=pages[1].Controls.Find("ManagedPairLink",true)[0];
+    var checkKey=pages[1].Controls.Find("CheckManagedPairLink",true)[0];
+    ((RadioButton)Get(form,"_ownProxyMode")).Checked=true;Application.DoEvents();
+    Assert(!managedKey.Visible&&!checkKey.Visible,"Direct or custom route advertised the key as a required step");
+    ((RadioButton)Get(form,"_paidProxyMode")).Checked=true;Application.DoEvents();
+    Assert(managedKey.Visible&&checkKey.Visible&&
+     !pages[1].Controls.Find("CustomProxyAddress",true)[0].Visible,"Managed route does not show its dedicated actions");
+    ((RadioButton)Get(form,"_publicProxyMode")).Checked=true;Application.DoEvents();
+    Assert(!managedKey.Visible&&((CheckBox)Get(form,"_requireGemini")).Visible,"Public route does not expose its own settings");
+    ((RadioButton)Get(form,"_ownProxyMode")).Checked=true;Application.DoEvents();
     Assert(pages[1].Controls.Find("ProbeServicePicker",true).Length==0,"Selecting a diagnostic service still looks like a connection setting");
     Call(form,"ShowFluentPage",2);
     var dnsPicker=(ComboBox)pages[2].Controls.Find("DnsProviderChoice",true)[0];
@@ -186,7 +255,7 @@ class LocalUiChecks {
      shortcutIssue.SetValue(form,null);
      clientStatus.SetValue(form,"Патч: требуется повторная подготовка CLI / IDE");
      Call(form,"UpdateAppActionState");
-     Assert(explanation.Text.Contains("Проверить и восстановить")&&explanation.Text.Contains("Пропатчить")&&repair.Visible,"Antigravity status lacks recovery steps");
+     Assert(explanation.Text.Contains("Проверить и восстановить")&&explanation.Text.Contains("Настроить запуск")&&repair.Visible,"Antigravity status lacks recovery steps");
      Assert(explanation.Height>=TextRenderer.MeasureText(explanation.Text,explanation.Font,new Size(explanation.Width,0),TextFormatFlags.WordBreak).Height,
       "Antigravity recovery steps clipped at minimum window size");
      Picture(form,"local-antigravity-recovery-min.png");
@@ -220,6 +289,7 @@ class LocalUiChecks {
     }
     custom.Clear();
     for(int index=0;index<6;index++){Call(form,"ShowFluentPage",index);Bounds(form);Picture(form,"local-page-"+index+"-min.png");}
+    CheckBenchCatalogue(form);
 
    }
    Assert(themeMenu.IsDisposed,"Theme menu must be disposed when the form is disposed");

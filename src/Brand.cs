@@ -1,16 +1,19 @@
 using System;
+#if !DAGAMI_CLI
 using System.Drawing;
+#endif
 using System.Reflection;
 [assembly: AssemblyTitle("Dagami Agent Proxy")]
 [assembly: AssemblyProduct("Dagami Agent Proxy")]
-[assembly: AssemblyVersion("0.8.1.0")]
-[assembly: AssemblyFileVersion("0.8.1.0")]
-[assembly: AssemblyInformationalVersion("0.8.1-beta")]
+[assembly: AssemblyVersion("0.8.2.0")]
+[assembly: AssemblyFileVersion("0.8.2.0")]
+[assembly: AssemblyInformationalVersion("0.8.2")]
 namespace DevProxyApp {
     internal static class Brand {
         internal const string Name = "Dagami Agent Proxy";
-        internal const string Version = "0.8.1 бета";
-        internal const string ReleaseTag = "v0.8.1-beta";
+        internal const string Version = "0.8.2";
+        internal const string ReleaseTag = "v0.8.2";
+#if !DAGAMI_CLI
         internal static Image LoadImage() {
             using(var stream=typeof(Brand).Assembly.GetManifestResourceStream("Dagami.AgentProxy.png"))
             using(var image=Image.FromStream(stream)) return new Bitmap(image);
@@ -21,5 +24,7 @@ namespace DevProxyApp {
                 using (var icon = new Icon(stream)) return (Icon)icon.Clone();
             }
         }
+#endif
+
     }
 }

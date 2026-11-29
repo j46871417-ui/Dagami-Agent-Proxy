@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+#if !DAGAMI_CLI
 using System.Drawing;
 using System.Drawing.Imaging;
+#endif
 using System.IO;
 using System.Net;
 using System.Security.Cryptography;
@@ -9,7 +11,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+#if !DAGAMI_CLI
 using System.Windows.Forms;
+#endif
 
 namespace DevProxyApp {
  public sealed class BugReportPayload {
@@ -46,6 +50,7 @@ namespace DevProxyApp {
     }
    }
   }
+#if !DAGAMI_CLI
   public static string ImageData(string path) {
    if(new FileInfo(path).Length>2*1024*1024)throw new IOException("Картинка должна быть не больше 2 МБ.");
    using(var stream=File.OpenRead(path))using(var image=Image.FromStream(stream,true,true)) {
@@ -59,6 +64,7 @@ namespace DevProxyApp {
     }
    }
   }
+#endif
   static JavaScriptSerializer Serializer(){return new JavaScriptSerializer{MaxJsonLength=3*1024*1024};}
   public static BugReportPayload Create(string title,string description,string contact,string logs,string image) {
    if(title.Trim().Length<3||title.Trim().Length>160||description.Trim().Length<10||description.Trim().Length>12000||contact.Length>200)throw new ArgumentException("Укажите заголовок (3–160 символов) и описание (10–12000 символов).");
@@ -114,6 +120,7 @@ namespace DevProxyApp {
    return "Отправлено: "+sent+". Осталось с ошибкой: "+failed+". Сохранённые отчёты: "+root;
   }
  }
+#if !DAGAMI_CLI
  public sealed class BugReportDialog:Form {
   readonly TextBox title=new TextBox{MaxLength=160},description=new TextBox{Multiline=true,ScrollBars=ScrollBars.Vertical,MaxLength=12000},contact=new TextBox{MaxLength=200};
   readonly TextBox logs=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,WordWrap=false};
@@ -147,4 +154,5 @@ namespace DevProxyApp {
   static Control Field(string label,TextBox input){var box=new TableLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,ColumnCount=1,RowCount=2};box.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));box.RowStyles.Add(new RowStyle(SizeType.AutoSize));box.RowStyles.Add(new RowStyle(SizeType.Percent,100));box.Controls.Add(new Label{Text=label,AutoSize=true,Dock=DockStyle.Fill});input.Dock=DockStyle.Fill;box.Controls.Add(input);return box;}
   void SetBusy(bool value){busy=value;send.Enabled=!value&&!sent;retry.Enabled=!value;}
  }
+#endif
 }

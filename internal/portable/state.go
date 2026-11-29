@@ -101,6 +101,10 @@ func (c *Controller) notifyRemoteLaunch(err error) {
 	}
 }
 
+const maxStateBytes = 1 << 20
+
+// NewController loads defaults and migrations in memory. Read-only processes
+// must never overwrite a state file concurrently saved by its owner.
 func NewController(dir string, preview bool) (*Controller, error) {
 	c := &Controller{dir: dir, sessions: map[string]*session{}, preview: preview}
 	if preview {
@@ -121,9 +125,14 @@ func NewController(dir string, preview bool) (*Controller, error) {
 	if e != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("каталог состояния должен быть обычной папкой")
 	}
-	raw, e := os.ReadFile(filepath.Join(dir, "state.json"))
+	file, e := os.Open(filepath.Join(dir, "state.json"))
 	if e == nil {
-		if len(raw) > 1048576 {
+		defer file.Close()
+		raw, err := io.ReadAll(io.LimitReader(file, maxStateBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) > maxStateBytes {
 			return nil, errors.New("слишком большой файл настроек")
 		}
 		if e = json.Unmarshal(raw, &c.state); e != nil {
@@ -135,21 +144,25 @@ func NewController(dir string, preview bool) (*Controller, error) {
 		// Add the managed option without overriding the user's direct route.
 		if c.state.Active == "direct" && len(c.state.Profiles) == 1 && c.state.Profiles[0].ID == "direct" && c.state.Profiles[0].Proxy == "direct" {
 			c.state.Profiles = append(c.state.Profiles, pendingManagedProfile())
-			if e = c.saveLocked(); e != nil {
-				return nil, e
-			}
 		}
 		c.state.Apps = addMissingApps(c.state.Apps)
 	} else if !os.IsNotExist(e) {
 		return nil, e
 	} else {
 		c.state = State{Version: 1, Active: "direct", Profiles: []Profile{pendingManagedProfile(), {ID: "direct", Name: "Системный маршрут / VPN", Proxy: "direct"}}, Apps: DiscoverApps()}
-		if e = c.saveLocked(); e != nil {
-			return nil, e
-		}
 	}
 	return c, nil
 }
+
+// LockSettings takes the desktop owner's lock before a terminal command reads
+// the state it will change. A one-shot command does not need an IPC listener.
+func LockSettings(dir string) (*Instance, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	return lockInstance(dir)
+}
+
 func atomicWrite(path string, data []byte, mode os.FileMode) error {
 	f, e := os.CreateTemp(filepath.Dir(path), ".dagami-*")
 	if e != nil {
@@ -179,6 +192,9 @@ func (c *Controller) saveLocked() error {
 	b, e := json.MarshalIndent(c.state, "", "  ")
 	if e != nil {
 		return e
+	}
+	if len(b) > maxStateBytes {
+		return errors.New("изменения превысят допустимый размер настроек; файл сохранён без изменений")
 	}
 	return atomicWrite(filepath.Join(c.dir, "state.json"), b, 0600)
 }
@@ -306,11 +322,7 @@ func (c *Controller) DeleteProfile(id string) error {
 	return nil
 }
 func (c *Controller) Register(id, name, path string, console bool) error {
-	p, e := filepath.Abs(path)
-	if e != nil {
-		return e
-	}
-	p, e = resolveExecutable(p)
+	p, e := applicationPath(path)
 	if e != nil {
 		return e
 	}
@@ -534,4 +546,16 @@ func (c *Controller) activeRoute() (*Bridge, error) {
 		}
 	}
 	return nil, fmt.Errorf("профиль не выбран")
+}
+
+// OpenBridge uses the selected profile and binds only to loopback.
+func (c *Controller) OpenBridge() (*Bridge, error) {
+	if c.preview {
+		return nil, errors.New("мост отключён в превью")
+	}
+	route, err := c.activeRoute()
+	if err != nil {
+		return nil, err
+	}
+	return route.start()
 }

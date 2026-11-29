@@ -7,11 +7,14 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace DevProxyApp {
  public sealed class UpstreamConnectException : IOException {
   public int Status {get;private set;}
-  public UpstreamConnectException(int status):base("Upstream proxy refused CONNECT; HTTP status="+status){Status=status;}
+  public UpstreamConnectException(int status):this(status,"Upstream proxy refused CONNECT; HTTP status="+status){}
+  internal UpstreamConnectException(int status,string message):base(message){Status=status;}
  }
  // Availability of the selected bridge route, not just a separate upstream.
  public static class ConnectionDiagnostics {
@@ -136,12 +139,12 @@ namespace DevProxyApp {
  internal sealed class PublicProxyScan {
   readonly IList<Uri> _candidates;
   readonly PublicProxyProbe[] _results;
-  readonly int _offset;
+  readonly int _offset, _firstAlternative;
   internal readonly int SelectedNumber, Total, Checked, Passed, Responded;
   internal string Proxy {get {return SelectedNumber==0?null:Address(SelectedNumber);}}
   internal string Address(int number) {return _candidates[number-1].GetLeftPart(UriPartial.Authority);}
   internal IEnumerable<int> OtherPassedNumbers() {
-   for(int i=0;i<_results.Length;i++) {
+   for(int i=_firstAlternative;i<_results.Length;i++) {
     int number=_offset+i+1;
     if(_results[i]!=null&&_results[i].Failure==null&&number!=SelectedNumber)yield return number;
    }
@@ -149,15 +152,16 @@ namespace DevProxyApp {
   internal int NumberOf(string proxy) {
    for(int i=0;i<_results.Length;i++) {
     int number=_offset+i+1;
-    if(_results[i]!=null&&_results[i].Failure==null&&Address(number)==proxy)return number;
+    if(_results[i]!=null&&_results[i].Responded&&Address(number)==proxy)return number;
    }
    return 0;
   }
 
-  internal PublicProxyScan(IList<Uri> candidates,PublicProxyProbe[] results,int offset,int selectedNumber) {
+  internal PublicProxyScan(IList<Uri> candidates,PublicProxyProbe[] results,int offset,int selectedNumber,int firstAlternative=0) {
    _candidates=candidates;
    _results=(PublicProxyProbe[])results.Clone();
    _offset=offset;
+   _firstAlternative=firstAlternative;
    SelectedNumber=selectedNumber;
    Total=candidates.Count;
    foreach(var result in _results) {
@@ -166,6 +170,11 @@ namespace DevProxyApp {
     if(result.Responded)Responded++;
     if(result.Failure==null)Passed++;
    }
+  }
+
+  internal IEnumerable<int> RespondedNumbers() {
+   for(int i=0;i<_results.Length;i++)
+    if(_results[i]!=null&&_results[i].Responded)yield return _offset+i+1;
   }
 
   internal string Summary(int connectedNumber=0) {
@@ -189,6 +198,51 @@ namespace DevProxyApp {
     else report.Append(_results[i].Failure??"прошёл");
    }
    return report.ToString();
+  }
+ }
+
+ internal sealed class PublicProxySearch {
+  const int Parallelism=16;
+  readonly IList<Uri> candidates;
+  readonly PublicProxyProbe[] results;
+  int checkedCount,responded,passed;
+
+  internal PublicProxySearch(IList<Uri> candidates) {
+   this.candidates=candidates;
+   results=new PublicProxyProbe[candidates.Count];
+  }
+
+  internal bool HasRemaining {get {return checkedCount<results.Length;}}
+
+  internal PublicProxyScan Next(Func<Uri,PublicProxyProbe> verify,IProgress<string> progress,CancellationToken token) {
+   int selected=0, batchStart=checkedCount;
+   var clock=System.Diagnostics.Stopwatch.StartNew();
+   if(progress!=null)progress.Report(Summary());
+   while(HasRemaining&&selected==0) {
+    token.ThrowIfCancellationRequested();
+    batchStart=checkedCount;
+    int end=Math.Min(results.Length,batchStart+Parallelism);
+    PublicProxyCandidates.ProbeRange(candidates,batchStart,end,Parallelism,verify,token,(index,result)=>{
+     results[index]=result;
+     checkedCount++;
+     if(result.Responded)responded++;
+     if(result.Failure==null) {
+      passed++;
+      if(selected==0)selected=index+1;
+     }
+     if(progress!=null&&clock.ElapsedMilliseconds>=250) {
+      progress.Report(Summary());
+      clock.Restart();
+     }
+    });
+   }
+   if(progress!=null)progress.Report(Summary());
+   return new PublicProxyScan(candidates,results,0,selected,batchStart);
+  }
+
+  string Summary() {
+   return "Публичные прокси · проверено "+checkedCount+"/"+results.Length+" · ответили "+responded+
+    " · подходят "+passed+" · без ответа "+(checkedCount-responded);
   }
  }
 
@@ -289,7 +343,7 @@ namespace DevProxyApp {
    return candidates;
   }
 
-  static List<Uri> LoadCandidates() {
+  internal static List<Uri> LoadCandidates() {
    List<Uri> candidates=null;
    foreach(string source in new[]{Source,Mirror}) {
     try {candidates=Download(source);break;}
@@ -303,26 +357,31 @@ namespace DevProxyApp {
 
   internal static PublicProxyScan Scan(IList<Uri> candidates,int offset,Func<Uri,PublicProxyProbe> verify,IProgress<PublicProxyScan> progress) {
    var results=new PublicProxyProbe[Math.Min(candidates.Count-offset,BatchSize)];
-   var gate=new object();
    int selected=0;
    if(progress!=null)progress.Report(new PublicProxyScan(candidates,results,offset,selected));
-   System.Threading.Tasks.Parallel.For(0,results.Length,new System.Threading.Tasks.ParallelOptions{MaxDegreeOfParallelism=4},i=>{
-    PublicProxyProbe result;
-    try {result=verify(candidates[offset+i]);}
-    catch(TimeoutException) {result=new PublicProxyProbe(false,"истёк тайм-аут");}
-    catch(SocketException error) {result=new PublicProxyProbe(false,NetworkFailure(error));}
-    catch(IOException) {result=new PublicProxyProbe(false,"соединение оборвалось");}
-    catch(AuthenticationException) {result=new PublicProxyProbe(false,"TLS не подтверждён");}
-    lock(gate) {
-     results[i]=result;
-     if(result.Failure==null&&selected==0)selected=offset+i+1;
-     if(progress!=null)progress.Report(new PublicProxyScan(candidates,results,offset,selected));
-    }
+   ProbeRange(candidates,offset,offset+results.Length,4,verify,CancellationToken.None,(index,result)=>{
+    results[index-offset]=result;
+    if(result.Failure==null&&selected==0)selected=index+1;
+    if(progress!=null)progress.Report(new PublicProxyScan(candidates,results,offset,selected));
    });
    return new PublicProxyScan(candidates,results,offset,selected);
   }
 
-  internal static PublicProxyScan FindForService(Func<Uri,PublicProxyProbe> verify,IProgress<PublicProxyScan> progress) {
+  internal static void ProbeRange(IList<Uri> candidates,int start,int end,int parallelism,Func<Uri,PublicProxyProbe> verify,
+   CancellationToken token,Action<int,PublicProxyProbe> record) {
+   var gate=new object();
+   Parallel.For(start,end,new ParallelOptions{MaxDegreeOfParallelism=parallelism,CancellationToken=token},index=>{
+    PublicProxyProbe result;
+    try {result=verify(candidates[index]);}
+    catch(TimeoutException) {result=new PublicProxyProbe(false,"истёк тайм-аут");}
+    catch(SocketException error) {result=new PublicProxyProbe(false,NetworkFailure(error));}
+    catch(IOException) {result=new PublicProxyProbe(false,"соединение оборвалось");}
+    catch(AuthenticationException) {result=new PublicProxyProbe(false,"TLS не подтверждён");}
+    lock(gate)record(index,result);
+   });
+  }
+
+  static PublicProxyScan ScanManualBatch(Func<Uri,PublicProxyProbe> verify,IProgress<PublicProxyScan> progress) {
    var candidates=LoadCandidates();
    uint batch=unchecked((uint)(System.Threading.Interlocked.Increment(ref _batch)-1));
    int groups=(candidates.Count+BatchSize-1)/BatchSize;
@@ -331,7 +390,7 @@ namespace DevProxyApp {
 
   internal static PublicProxyScan Find(bool requireGemini,IProgress<PublicProxyScan> progress) {
    string[] hosts=requireGemini?new[]{GeminiHost}:OtherHosts;
-   return FindForService(candidate=>{
+   return ScanManualBatch(candidate=>{
     var failures=new List<string>(hosts.Length);
     bool responded=false;
     foreach(string host in hosts) {

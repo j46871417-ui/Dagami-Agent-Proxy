@@ -49,7 +49,8 @@ class ConnectionRecoveryChecks {
    var legacy=Config(Path.Combine(root,"legacy"));
    var normalize=typeof(MainForm).GetMethod("NormalizeSavedProxy",BindingFlags.NonPublic|BindingFlags.Static);
    string savedProxy="http://fixture-user:fixture-password@proxy.invalid:8080";
-   var custom=typeof(MainForm).GetMethod("NormalizeCustomProxy",BindingFlags.NonPublic|BindingFlags.Static);
+   var runtime=typeof(MainForm).Assembly.GetType("DevProxyApp.ApplicationRuntime");
+   var custom=runtime.GetMethod("NormalizeCustomProxy",BindingFlags.NonPublic|BindingFlags.Static);
    Assert((string)custom.Invoke(null,new object[]{"127.0.0.1:7897",53200})=="http://127.0.0.1:7897","Bare host and port did not select HTTP");
    Assert((string)custom.Invoke(null,new object[]{"https://user:p%40ss@[::1]:8443",53200})=="https://user:p%40ss@[::1]:8443","Escaped credentials or IPv6 were changed");
    Assert((string)custom.Invoke(null,new object[]{"direct",53200})=="direct","System route was rejected");
@@ -107,6 +108,13 @@ class ConnectionRecoveryChecks {
    Assert(Directory.GetFiles(Path.GetDirectoryName(file),"*.tmp").Length==0,"Failed config save leaked temp files");
    string folder=Path.Combine(root,"editor");Directory.CreateDirectory(folder);
    string exe=Path.Combine(folder,"Code.exe");File.Copy(typeof(MainForm).Assembly.Location,exe);
+   var register=runtime.GetMethod("Register",BindingFlags.NonPublic|BindingFlags.Static);
+   var registration=Config(Path.Combine(root,"registration"));
+   var added=(AppTarget)register.Invoke(null,new object[]{registration,exe,""});
+   string legacyId="custom-"+AntigravityIntegration.Hash(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(exe).ToLowerInvariant())).Substring(0,16);
+   Assert(added.Id==legacyId&&added.DisplayName=="Code","Shared CLI and GUI registration changed existing application IDs");
+   var renamed=(AppTarget)register.Invoke(null,new object[]{registration,exe,"Редактор"});
+   Assert(renamed.Id==legacyId&&registration.CustomTargets.Count==1&&renamed.DisplayName=="Редактор","Registering the same path duplicated the target");
    var app=new AppTarget{Id="recovery-editor",ExePath=exe,ConfigPath=Path.Combine(folder,"settings.json")};
    File.WriteAllText(app.ConfigPath,"{\"http.proxy\":\"http://original.invalid:80\",\"update.mode\":\"manual\",\"extensions.autoUpdate\":false}");
    string message;

@@ -57,6 +57,54 @@ class ProxyFailureChecks {
   var other=(IEnumerable<int>)scan.GetMethod("OtherPassedNumbers",members).Invoke(alternatives,null);
   Assert(other.Concat(new[]{count(alternatives,"SelectedNumber")}).OrderBy(i=>i).SequenceEqual(new[]{13,14,15}),
    "Verified public alternatives were lost");
+
+  var automatic=assembly.GetType("DevProxyApp.PublicProxySearch");
+  var largeCatalog=Enumerable.Range(1,120).Select(i=>new Uri("http://192.0.2."+i+":8080")).ToArray();
+  var state=Activator.CreateInstance(automatic,members,null,new object[]{largeCatalog},null);
+  var next=automatic.GetMethod("Next",members);
+  var visits=new int[largeCatalog.Length];
+  int active=0,overlap=0;
+  using(var concurrent=new ManualResetEventSlim(false)) {
+   var checkLarge=verifier(uri=>{
+    int index=Array.IndexOf(largeCatalog,uri);
+    Interlocked.Increment(ref visits[index]);
+    if(Interlocked.Increment(ref active)>1){Interlocked.Exchange(ref overlap,1);concurrent.Set();}
+    try {
+     if(index<2)concurrent.Wait(2000);
+     bool passes=index==72||index==78||index==114;
+     return answer(passes||index==0,passes?null:"нет ответа");
+    } finally {Interlocked.Decrement(ref active);}
+   });
+   var first=next.Invoke(state,new object[]{checkLarge,null,CancellationToken.None});
+   int selected=count(first,"SelectedNumber");
+   var backup=(IEnumerable<int>)scan.GetMethod("OtherPassedNumbers",members).Invoke(first,null);
+   Assert(count(first,"Total")==120&&count(first,"Checked")==80&&overlap==1&&
+    backup.Concat(new[]{selected}).OrderBy(i=>i).SequenceEqual(new[]{73,79}),
+    "Automatic search did not check beyond the first 12 in parallel or stop at a usable group");
+   var resumed=next.Invoke(state,new object[]{checkLarge,null,CancellationToken.None});
+   Assert(count(resumed,"SelectedNumber")==115&&count(resumed,"Checked")==120&&visits.All(value=>value==1),
+    "Automatic search did not resume from the next untested proxy after a failed application");
+   Assert(!((IEnumerable<int>)scan.GetMethod("OtherPassedNumbers",members).Invoke(resumed,null)).Any(),
+    "Previously rejected alternatives were queued again");
+   var responding=(IEnumerable<int>)scan.GetMethod("RespondedNumbers",members).Invoke(resumed,null);
+   Assert(responding.SequenceEqual(new[]{1,73,79,115}),"Public DNS combinations lost the responding upstreams");
+   Assert((int)scan.GetMethod("NumberOf",members).Invoke(resumed,new object[]{"http://192.0.2.1:8080"})==1,
+    "A proxy usable with DNS lost its public list number");
+   var routeType=assembly.GetType("DevProxyApp.AiRoute");
+   var configured=(IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(routeType));
+   configured.Add(Activator.CreateInstance(routeType,members,null,new object[]{"DNS",null,"dns.dagami.ru",false},null));
+   configured.Add(Activator.CreateInstance(routeType,members,null,new object[]{"Known combination","http://192.0.2.73:8080","dns.dagami.ru",true},null));
+   var combinations=(IEnumerable)assembly.GetType("DevProxyApp.AutomaticAiRoute").GetMethod("PublicProxyCombinations",
+    BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{resumed,configured});
+   Assert(combinations.Cast<object>().Select(route=>(string)routeType.GetField("Proxy",members).GetValue(route))
+    .SequenceEqual(new[]{"http://192.0.2.1:8080","http://192.0.2.79:8080","http://192.0.2.115:8080"}),
+    "Combined search retried an existing route or missed a responding proxy");
+  }
+  var canceled=Activator.CreateInstance(automatic,members,null,new object[]{largeCatalog},null);
+  bool stopped=false;
+  try {next.Invoke(canceled,new object[]{verifier(_=>{throw new Exception("Unexpected probe after cancellation");}),null,new CancellationToken(true)});}
+  catch(TargetInvocationException error) {stopped=error.InnerException is OperationCanceledException;}
+  Assert(stopped,"Cancel did not stop dispatching new proxy checks");
   var server=new TcpListener(IPAddress.Loopback,0);
   server.Start();
   var worker=new Thread(()=>{
@@ -88,6 +136,8 @@ class ProxyFailureChecks {
   string root=Path.Combine(Path.GetTempPath(),"antigravity-feedback-"+Guid.NewGuid().ToString("N"));
   Directory.CreateDirectory(root);
   string first=Path.Combine(root,"first.log"),second=Path.Combine(root,"second.log");
+  string rotated=Path.Combine(root,"rotated.log");
+  string stale=Path.Combine(root,"stale.log");
   DateTime since=DateTime.Now.AddSeconds(-10);
   var stamp=since;
   Func<string,string> line=message=>{
@@ -124,15 +174,28 @@ class ProxyFailureChecks {
    Assert(outcome()=="None","Generic permissions error triggered route recovery");
    File.AppendAllText(first,line("Your location is not eligible for this service at this time. Detected location: RU"));
    Assert(outcome()=="RegionRejected","Current Google regional denial was not recognized");
+   var lastStamp=stamp;
+   stamp=since.AddSeconds(-1);
+   File.WriteAllText(stale,line(region));
+   File.SetCreationTimeUtc(stale,since.ToUniversalTime().AddDays(-1));
+   Assert(outcome()=="None","An older rotated log replayed a pre-session region error");
+   stamp=lastStamp;
+   File.WriteAllText(rotated,line(reply));
+   File.SetCreationTimeUtc(rotated,since.ToUniversalTime().AddDays(-1));
+   Assert(outcome()=="Streaming","A newly discovered log with an older creation time lost a current model response");
+   File.AppendAllText(rotated,line(region));
+   Assert(outcome()=="RegionRejected","The rotated log was not followed after discovery");
   } finally {Directory.Delete(root,true);}
   using(var bridge=new LocalProxyBridge()) {
    var note=typeof(LocalProxyBridge).GetMethod("NoteAntigravityApiConnection",flags);
    var peers=typeof(LocalProxyBridge).GetMethod("AntigravityApiPeers",flags);
    var relay=IPAddress.Parse("192.0.2.12");
    var source=new DnsEndpoint("dagami","192.0.2.53","dns.dagami.ru");
-   note.Invoke(bridge,new object[]{"daily-cloudcode-pa.googleapis.com:443",101,null,null});
-   note.Invoke(bridge,new object[]{"accounts.google.com:443",202,relay,source});
-   note.Invoke(bridge,new object[]{"cloudcode-pa.googleapis.com:443",303,relay,source});
+   note.Invoke(bridge,new object[]{new Uri("https://daily-cloudcode-pa.googleapis.com"),101,null,null});
+   note.Invoke(bridge,new object[]{new Uri("https://accounts.google.com"),202,relay,source});
+   note.Invoke(bridge,new object[]{new Uri("https://cloudcode-pa.googleapis.com:8443"),202,relay,source});
+   note.Invoke(bridge,new object[]{new Uri("https://cloudcode-pa.googleapis.com.fixture.invalid"),202,relay,source});
+   note.Invoke(bridge,new object[]{new Uri("https://CLOUDCODE-PA.GOOGLEAPIS.COM.:443"),303,relay,source});
    Assert(((IList)peers.Invoke(bridge,new object[]{1L,new HashSet<int>{101,202}})).Count==0,
     "Unrelated or pre-launch connections were attributed to the active session");
    var owned=(IList)peers.Invoke(bridge,new object[]{1L,new HashSet<int>{303}});
@@ -164,8 +227,17 @@ class ProxyFailureChecks {
   Func<Func<object,string>,Delegate> probe=behavior=>Expression.Lambda(
    typeof(Func<,>).MakeGenericType(route,typeof(string)),
    Expression.Invoke(Expression.Constant(behavior),Expression.Convert(parameter,typeof(object))),parameter).Compile();
+  Func<IList,Func<object,string>,Func<string>,Delegate,object> choose=(routes,verifyRoute,publicSearch,combinations)=>
+   select.Invoke(null,new object[]{routes,probe(verifyRoute),publicSearch,null,combinations,CancellationToken.None});
   var plan=(IList)candidates.Invoke(null,new object[]{"Antigravity",null,true,"http://127.0.0.1:1234","dns.dagami.ru",true});
-  Assert((string)proxy.GetValue(plan[0])==ManagedAccess.Profile,"Automatic routing did not prefer the linked gateway");
+  var stage=chooser.GetMethod("Stage",flags);
+  var stages=plan.Cast<object>().Select(item=>(int)stage.Invoke(null,new[]{item})).ToArray();
+  Assert(stages[0]==0&&stages.Contains(1)&&stages.Contains(2)&&stages.SequenceEqual(stages.OrderBy(value=>value)),
+   "Automatic selection must try DNS, then proxy, then both");
+  Assert(!plan.Cast<object>().Any(item=>ManagedAccess.IsProfile((string)proxy.GetValue(item))),
+   "A stored key implicitly opted the user into a managed proxy");
+  var paid=Activator.CreateInstance(route,BindingFlags.Instance|BindingFlags.NonPublic,null,
+   new object[]{"Private",ManagedAccess.PaidProfile,null,false},null);
   int dnsDefaults=0;
   object combo=null;
   foreach(object item in plan) {
@@ -173,6 +245,9 @@ class ProxyFailureChecks {
    if(proxy.GetValue(item)!=null&&dns.GetValue(item)!=null)combo=item;
   }
   Assert(dnsDefaults==1&&combo!=null,"DNS deduplication or combined route is missing");
+  var resolvers=plan.Cast<object>().Where(item=>(int)stage.Invoke(null,new[]{item})==0).Select(item=>dns.GetValue(item)).ToArray();
+  Assert(resolvers.Length>3&&plan.Cast<object>().Where(item=>(int)stage.Invoke(null,new[]{item})==2)
+    .Select(item=>dns.GetValue(item)).SequenceEqual(resolvers),"The custom proxy was not paired with every available DNS");
   var background=chooser.GetMethod("BackgroundAntigravityCandidates",flags);
   var proxyRecovery=(IList)background.Invoke(null,new object[]{plan,plan[0],true,false,"dns.dagami.ru"});
   Assert(proxyRecovery.Count==1&&(string)proxy.GetValue(proxyRecovery[0])=="http://127.0.0.1:1234",
@@ -181,7 +256,6 @@ class ProxyFailureChecks {
   Assert(dnsRecovery.Count==3&&dnsRecovery.Cast<object>().All(item=>proxy.GetValue(item)==null)&&
    dnsRecovery.Cast<object>().Any(item=>(string)dns.GetValue(item)=="dns.geohide.ru"),
    "Background recovery ignored the saved DNS or tried an unselected provider");
-  var paid=plan.Cast<object>().Single(item=>(string)proxy.GetValue(item)==ManagedAccess.PaidProfile);
   Assert(((IList)background.Invoke(null,new object[]{plan,paid,true,true,"dns.dagami.ru"})).Count==0,
    "Background recovery escaped the selected paid pool");
   var routeHistoryType=assembly.GetType("DevProxyApp.AntigravityRouteHistory");
@@ -224,32 +298,50 @@ class ProxyFailureChecks {
   Assert(plan.Cast<object>().Count(item=>(string)dns.GetValue(item)=="https://test-dns.dagami.ru/dns-query"&&proxy.GetValue(item)==null)==1,
    "Antigravity needs an independent Dagami DoH candidate");
   var nonGoogle=(IList)candidates.Invoke(null,new object[]{"Codex",null,false,"http://127.0.0.1:1234","dns.dagami.ru",false});
-  Assert(nonGoogle.Count==1&&dns.GetValue(nonGoogle[0])==null,"Codex was credited with an unrelated DNS route");
-  Assert(route.GetMethod("ProbeDns",fields).Invoke(combo,new object[]{"Gemini"})==null,"Gemini check ignores its proxy-only launcher");
-  var chosen=select.Invoke(null,new object[]{plan,probe(candidate=>Object.ReferenceEquals(candidate,combo)?null:"HTTP 403"),
-    new Func<string>(()=>{throw new Exception("Public source contacted with a verified private route");}),null});
+  Assert(nonGoogle.Cast<object>().Any(item=>proxy.GetValue(item)==null&&dns.GetValue(item)!=null),"Codex skipped DNS selection");
+  var gemini=(IList)candidates.Invoke(null,new object[]{"Gemini",null,false,"http://127.0.0.1:1234","dns.dagami.ru",false});
+  Assert(gemini.Cast<object>().Any(item=>(int)stage.Invoke(null,new[]{item})==2),"Gemini skipped the combined stage");
+  int publicBeforeCombined=0;
+  var chosen=choose(plan,candidate=>{
+    if(ReferenceEquals(candidate,combo)) {
+     Assert(publicBeforeCombined==1,"Combined route was checked before the public proxy stage");
+     return null;
+    }
+    return "HTTP 403";
+  },()=>{publicBeforeCombined++;return null;},null);
   var winner=chosen.GetType().GetField("Route",fields);
   Assert(Object.ReferenceEquals(winner.GetValue(chosen),combo),"Failed route was chosen before verified alternative");
-   var none=select.Invoke(null,new object[]{plan,probe(candidate=>"HTTP 429"),null,null});
+   var none=choose(plan,candidate=>"HTTP 429",null,null);
   Assert(winner.GetValue(none)==null,"A throttled route was chosen with public fallback disabled");
   int fetches=0;
-   var fallback=select.Invoke(null,new object[]{plan,probe(candidate=>"HTTP 502"),new Func<string>(()=>{fetches++;return "http://192.0.2.4:8080";}),null});
+   var fallback=choose(plan,candidate=>"HTTP 502",()=>{fetches++;return "http://192.0.2.4:8080";},null);
   Assert(fetches==1&&(bool)publicFlag.GetValue(winner.GetValue(fallback)),"Public fallback failed or ran more than once");
-   var ready=select.Invoke(null,new object[]{plan,probe(candidate=>ReferenceEquals(candidate,plan[0])?"HTTP 403":null),null,null});
+   var ready=choose(plan,candidate=>ReferenceEquals(candidate,plan[0])?"HTTP 403":null,null,null);
    var alternates=(IList)ready.GetType().GetField("Alternatives",fields).GetValue(ready);
-   Assert(ReferenceEquals(winner.GetValue(ready),plan[1])&&alternates.Cast<object>().SequenceEqual(plan.Cast<object>().Skip(2)),
+   Assert(ReferenceEquals(winner.GetValue(ready),plan[1])&&alternates.Cast<object>().SequenceEqual(plan.Cast<object>().Skip(2).Take(2)),
     "Verified alternatives were lost or ranked by completion order");
-   var interrupted=select.Invoke(null,new object[]{plan,probe(candidate=>{
+   var interrupted=choose(plan,candidate=>{
     if(ReferenceEquals(candidate,plan[0]))throw new IOException();
     return null;
-   }),null,null});
+   },null,null);
    Assert(ReferenceEquals(winner.GetValue(interrupted),plan[1]),"One transient I/O failure stopped route selection");
-   var fast=select.Invoke(null,new object[]{plan,probe(candidate=>{
-    if(!ReferenceEquals(candidate,plan[0]))throw new Exception("Unnecessary route probe");
+   var fast=choose(plan,candidate=>{
+    if((int)stage.Invoke(null,new[]{candidate})!=0)throw new Exception("Unnecessary lower priority probe");
     return null;
-   }),null,null});
+   },null,null);
    var fastProgress=fast.GetType().GetField("Progress",fields).GetValue(fast);
-   Assert((int)fastProgress.GetType().GetField("Checked",fields).GetValue(fastProgress)==1,"First healthy route failed to skip other probes");
+   Assert((int)fastProgress.GetType().GetField("Checked",fields).GetValue(fastProgress)==4,
+    "A healthy first wave failed to skip unneeded checks");
+   var remaining=(IList)fast.GetType().GetField("Remaining",fields).GetValue(fast);
+   Assert(remaining.Cast<object>().SequenceEqual(plan.Cast<object>().Skip(4)),
+    "Selection discarded untested routes that should be tried if Windows rejects the winner");
+   var publicCombo=Activator.CreateInstance(route,fields,null,new object[]{"Combined public","http://192.0.2.115:8080","dns.dagami.ru",true},null);
+   var combinationFactory=Expression.Lambda(typeof(Func<>).MakeGenericType(typeof(IEnumerable<>).MakeGenericType(route)),
+    Expression.NewArrayInit(route,Expression.Constant(publicCombo,route))).Compile();
+   var combined=choose(plan,candidate=>ReferenceEquals(candidate,publicCombo)?null:"HTTP 403",()=>null,combinationFactory);
+   Assert(ReferenceEquals(winner.GetValue(combined),publicCombo)&&
+    ((IList)combined.GetType().GetField("Remaining",fields).GetValue(combined)).Cast<object>().Any(item=>(int)stage.Invoke(null,new[]{item})==3),
+    "A responsive public proxy plus DNS was skipped before the system fallback");
   var antigravityChecks=(Array)chooser.GetMethod("Checks",flags).Invoke(null,new object[]{"Antigravity"});
   var check=antigravityChecks.GetType().GetElementType();
   var byHost=antigravityChecks.Cast<object>().ToDictionary(item=>(string)check.GetField("Host",fields).GetValue(item));

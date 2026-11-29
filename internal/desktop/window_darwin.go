@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"fmt"
 	"runtime"
 	"strings"
 	"sync"
@@ -11,7 +10,9 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-const macWidth, macHeight = 960, 720
+const macWidth, macHeight = 960, 640
+const macListRowHeight = 32
+const macListHeight = 256
 
 type macPoint struct{ X, Y float64 }
 type macSize struct{ Width, Height float64 }
@@ -39,13 +40,19 @@ func cocoaString(text string) objc.ID {
 func cocoaNew(class string) objc.ID { return send(send(cocoaClass(class), "alloc"), "init") }
 
 type cocoaWindow struct {
-	app, window, root, delegate, picker objc.ID
-	fields                              []objc.ID
-	actions                             []button
-	queue                               dispatchQueue
-	dispatchMu                          sync.Mutex
-	closed                              bool
-	documentHeight                      float64
+	app, window, root, delegate objc.ID
+	listRows                    []objc.ID
+	selectionLabel              objc.ID
+	listItems, listKeys         []string
+	listTitle                   string
+	savedSelection              map[string]string
+	selected                    int
+	fields                      []objc.ID
+	actions                     []button
+	queue                       dispatchQueue
+	dispatchMu                  sync.Mutex
+	closed                      bool
+	documentHeight              float64
 }
 
 func runWindow(ready func(window)) error {
@@ -56,6 +63,9 @@ func runWindow(ready func(window)) error {
 	defer send(pool, "drain")
 	w := &cocoaWindow{app: send(cocoaClass("NSApplication"), "sharedApplication")}
 	class, err := objc.RegisterClass("DagamiDesktopDelegate", objc.GetClass("NSObject"), nil, nil, []objc.MethodDef{
+		{Cmd: objc.RegisterName("dagamiSelect:"), Fn: func(_ objc.ID, _ objc.SEL, sender objc.ID) {
+			w.selectRow(objc.Send[int](sender, objc.RegisterName("tag")))
+		}},
 		{Cmd: objc.RegisterName("dagamiClick:"), Fn: func(_ objc.ID, _ objc.SEL, sender objc.ID) { w.clicked(sender) }},
 		{Cmd: objc.RegisterName("dagamiDispatch:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) { w.queue.drain() }},
 		{Cmd: objc.RegisterName("windowWillClose:"), Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
@@ -109,10 +119,7 @@ func (w *cocoaWindow) post(job func()) {
 
 func (w *cocoaWindow) clicked(sender objc.ID) {
 	index := objc.Send[int](sender, objc.RegisterName("tag"))
-	selected := -1
-	if w.picker != 0 {
-		selected = objc.Send[int](w.picker, objc.RegisterName("indexOfSelectedItem"))
-	}
+	selected := w.selected
 	values := make([]string, len(w.fields))
 	if len(w.fields) > 0 {
 		send(w.window, "makeFirstResponder:", objc.ID(0))
@@ -133,11 +140,23 @@ func (w *cocoaWindow) add(widget objc.ID, frame macRect) {
 func (w *cocoaWindow) buttons(buttons []button, y float64) {
 	x := 20.0
 	for _, item := range buttons {
-		width := float64(min(macWidth-40, max(94, utf8.RuneCountInString(item.label)*8+20)))
+		width := float64(min(macWidth-40, max(94, utf8.RuneCountInString(item.label)*7+18)))
 		if x+width > macWidth-20 {
 			x, y = 20, y+34
 		}
 		widget := send(cocoaClass("NSButton"), "buttonWithTitle:target:action:", cocoaString(item.label), w.delegate, objc.RegisterName("dagamiClick:"))
+		send(widget, "setFont:", send(cocoaClass("NSFont"), "systemFontOfSize:", 13.0))
+		send(widget, "setBezelStyle:", 1)
+		if strings.HasPrefix(item.label, "☑ ") || strings.HasPrefix(item.label, "☐ ") {
+			send(widget, "setButtonType:", 3)
+			send(widget, "setTitle:", cocoaString(strings.TrimPrefix(strings.TrimPrefix(item.label, "☑ "), "☐ ")))
+			state := 0
+			if strings.HasPrefix(item.label, "☑ ") {
+				state = 1
+			}
+			send(widget, "setState:", state)
+		}
+
 		send(widget, "setTag:", len(w.actions))
 		w.actions = append(w.actions, item)
 		w.add(widget, w.frame(x, y, width, 30))
@@ -148,12 +167,25 @@ func (w *cocoaWindow) buttons(buttons []button, y float64) {
 func (w *cocoaWindow) show(v view) {
 	pool := cocoaNew("NSAutoreleasePool")
 	defer send(pool, "drain")
-	w.picker, w.actions, w.fields = 0, nil, nil
-	actionY := float64(max(419, 173+len(v.fields)*68))
+	w.actions, w.fields, w.listRows = nil, nil, nil
+	w.selected = -1
+	w.selectionLabel = 0
+	w.listItems, w.listKeys = nil, nil
+	w.listTitle = ""
+	actionY := 214.0
+	if len(v.items) > 0 {
+		actionY = 448
+	}
+	if len(v.fields) > 0 {
+		actionY = float64(173 + len(v.fields)*68)
+	}
+	if v.report != "" {
+		actionY = max(actionY, 428)
+	}
 	rows := 1
 	x := 20
 	for _, item := range v.actions {
-		width := min(macWidth-40, max(94, utf8.RuneCountInString(item.label)*8+20))
+		width := min(macWidth-40, max(94, utf8.RuneCountInString(item.label)*7+18))
 		if x+width > macWidth-20 {
 			rows++
 			x = 20
@@ -165,7 +197,8 @@ func (w *cocoaWindow) show(v view) {
 	send(w.root, "setFrame:", macRect{Size: macSize{macWidth, w.documentHeight}})
 	scroll := cocoaNew("NSScrollView")
 	send(scroll, "setHasVerticalScroller:", true)
-	send(scroll, "setHasHorizontalScroller:", true)
+	send(scroll, "setHasHorizontalScroller:", false)
+	send(scroll, "setBackgroundColor:", send(cocoaClass("NSColor"), "windowBackgroundColor"))
 	send(scroll, "setDocumentView:", w.root)
 	send(w.window, "setContentView:", scroll)
 	send(scroll, "release")
@@ -173,17 +206,12 @@ func (w *cocoaWindow) show(v view) {
 	w.buttons(v.nav, 15)
 	title := send(cocoaClass("NSTextField"), "labelWithString:", cocoaString(v.title))
 	send(title, "setFont:", send(cocoaClass("NSFont"), "boldSystemFontOfSize:", 20.0))
-	w.add(title, w.frame(20, 62, 740, 28))
+	w.add(title, w.frame(20, 62, 900, 28))
 	detail := send(cocoaClass("NSTextField"), "wrappingLabelWithString:", cocoaString(v.detail))
-	w.add(detail, w.frame(20, 100, 740, 44))
+	send(detail, "setTextColor:", send(cocoaClass("NSColor"), "secondaryLabelColor"))
+	w.add(detail, w.frame(20, 100, 900, 44))
 	if len(v.items) > 0 {
-		w.picker = send(send(cocoaClass("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", w.frame(20, 152, 740, 32), false)
-		for i, item := range v.items {
-			send(w.picker, "addItemWithTitle:", cocoaString(fmt.Sprintf("%d. %s", i+1, item)))
-		}
-		send(w.picker, "selectItemAtIndex:", v.selected)
-		w.add(w.picker, w.frame(20, 152, 740, 32))
-		send(w.picker, "release")
+		w.showList(v)
 	}
 	for i, field := range v.fields {
 		y := float64(153 + i*68)
@@ -192,20 +220,23 @@ func (w *cocoaWindow) show(v view) {
 		if field.private() {
 			entry = send(cocoaClass("NSSecureTextField"), "textFieldWithString:", cocoaString(field.value))
 		}
-		w.add(label, w.frame(20, y, 740, 22))
-		w.add(entry, w.frame(20, y+25, 740, 28))
+		w.add(label, w.frame(20, y, 900, 22))
+		send(entry, "setBezeled:", true)
+		send(entry, "setBezelStyle:", 1)
+		w.add(entry, w.frame(20, y+25, 900, 28))
 		w.fields = append(w.fields, entry)
 	}
 	if v.report != "" {
 		scroll := cocoaNew("NSScrollView")
 		send(scroll, "setHasVerticalScroller:", true)
 		send(scroll, "setBorderType:", 1)
-		text := send(send(cocoaClass("NSTextView"), "alloc"), "initWithFrame:", macRect{Size: macSize{720, 252}})
+		text := send(send(cocoaClass("NSTextView"), "alloc"), "initWithFrame:", macRect{Size: macSize{880, 252}})
 		send(text, "setEditable:", false)
+		send(text, "setFont:", send(cocoaClass("NSFont"), "monospacedSystemFontOfSize:weight:", 12.0, 0.0))
 		send(text, "setVerticallyResizable:", true)
 		send(text, "setString:", cocoaString(v.report))
 		send(scroll, "setDocumentView:", text)
-		w.add(scroll, w.frame(20, 148, 740, 256))
+		w.add(scroll, w.frame(20, 148, 900, 256))
 		send(text, "release")
 		send(scroll, "release")
 	}
@@ -221,4 +252,89 @@ func (w *cocoaWindow) frame(x, y, width, height float64) macRect {
 func (w *cocoaWindow) activate() {
 	send(w.window, "makeKeyAndOrderFront:", objc.ID(0))
 	send(w.app, "activateIgnoringOtherApps:", true)
+}
+
+func (w *cocoaWindow) selectRow(index int) {
+	if index < 0 || index >= len(w.listRows) {
+		return
+	}
+	previous := w.selected
+	w.selected = index
+	if w.savedSelection == nil {
+		w.savedSelection = map[string]string{}
+	}
+	w.savedSelection[w.listTitle] = w.listKeys[index]
+	if w.selectionLabel != 0 {
+		prefix := "Выбрано: "
+		if w.listTitle == "Приложения" {
+			prefix = "Выбрано приложение: "
+		}
+		send(w.selectionLabel, "setStringValue:", cocoaString(prefix+strings.SplitN(w.listItems[index], "  ·  ", 2)[0]))
+	}
+	for pos, i := range []int{previous, index} {
+		if pos == 0 && previous == index {
+			continue
+		}
+		if i < 0 || i >= len(w.listRows) {
+			continue
+		}
+		row := w.listRows[i]
+		state := 0
+		if i == index {
+			state = 1
+		}
+		send(row, "setState:", state)
+		font := "systemFontOfSize:"
+		if state == 1 {
+			font = "boldSystemFontOfSize:"
+		}
+		send(row, "setFont:", send(cocoaClass("NSFont"), font, 13.0))
+	}
+}
+
+func (w *cocoaWindow) showList(v view) {
+	w.listItems = append([]string(nil), v.items...)
+	w.listTitle = v.title
+	w.listKeys = append([]string(nil), v.items...)
+	if len(v.itemIDs) == len(v.items) {
+		w.listKeys = append([]string(nil), v.itemIDs...)
+	}
+	for i, key := range w.listKeys {
+		if saved, ok := w.savedSelection[v.title]; len(v.itemIDs) > 0 && ok && key == saved {
+			v.selected = i
+			break
+		}
+	}
+	w.selectionLabel = send(cocoaClass("NSTextField"), "labelWithString:", cocoaString("Выберите строку списка"))
+	send(w.selectionLabel, "setFont:", send(cocoaClass("NSFont"), "boldSystemFontOfSize:", 13.0))
+	w.add(w.selectionLabel, w.frame(20, 152, 900, 22))
+
+	scroll := cocoaNew("NSScrollView")
+	defer send(scroll, "release")
+	send(scroll, "setHasVerticalScroller:", true)
+	send(scroll, "setAutohidesScrollers:", true)
+	send(scroll, "setBorderType:", 1)
+	document := cocoaNew("NSView")
+	defer send(document, "release")
+	height := float64(max(macListHeight, len(v.items)*macListRowHeight))
+	send(document, "setFrame:", macRect{Size: macSize{880, height}})
+	for i, item := range v.items {
+		row := send(cocoaClass("NSButton"), "buttonWithTitle:target:action:", cocoaString("   "+item), w.delegate, objc.RegisterName("dagamiSelect:"))
+		if i < len(v.itemPaths) && v.itemPaths[i] != "" {
+			send(row, "setToolTip:", cocoaString(v.itemPaths[i]))
+		}
+		send(row, "setButtonType:", 2) // Push-on/push-off; selection is managed explicitly.
+		send(row, "setBezelStyle:", 6)
+		send(row, "setAlignment:", 0)
+		send(row, "setFont:", send(cocoaClass("NSFont"), "systemFontOfSize:", 13.0))
+		send(row, "setTag:", i)
+		send(row, "setFrame:", macRect{Origin: macPoint{4, height - float64((i+1)*macListRowHeight) + 1}, Size: macSize{872, macListRowHeight - 2}})
+		send(document, "addSubview:", row)
+		w.listRows = append(w.listRows, row)
+	}
+	send(scroll, "setDocumentView:", document)
+	w.add(scroll, w.frame(20, 180, 900, macListHeight))
+	w.selectRow(v.selected)
+	selected := max(0, min(v.selected, len(v.items)-1))
+	send(document, "scrollRectToVisible:", macRect{Origin: macPoint{0, height - float64((selected+1)*macListRowHeight)}, Size: macSize{880, macListRowHeight}})
 }

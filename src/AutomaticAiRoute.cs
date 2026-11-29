@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Diagnostics;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DevProxyApp {
@@ -16,19 +17,17 @@ namespace DevProxyApp {
   }
 
   internal bool SameRoute(AiRoute other) {
-   return other!=null&&Proxy==other.Proxy&&Dns==other.Dns&&PublicProxy==other.PublicProxy;
+   if(other==null||Dns!=other.Dns||PublicProxy!=other.PublicProxy)return false;
+   if(Proxy==other.Proxy)return true;
+   return Dns!=null&&(Proxy==null&&other.Proxy=="direct"||Proxy=="direct"&&other.Proxy==null);
   }
 
-  internal string ProbeDns(string service) {
-   // The Gemini desktop launcher uses a dedicated proxy-only bridge when an
-   // upstream proxy is selected. Verify the same path that the launcher uses.
-   return service=="Gemini"&&Proxy!=null&&Proxy!="direct"?null:Dns;
-  }
  }
 
  internal sealed class AiRouteSelection {
   internal AiRoute Route;
   internal AiRouteProgress Progress;
+  internal List<AiRoute> Remaining;
   internal readonly List<AiRoute> Alternatives=new List<AiRoute>();
   internal readonly List<string> Report=new List<string>();
  }
@@ -39,6 +38,24 @@ namespace DevProxyApp {
   internal string Summary {get {return "Маршруты · проверено "+Checked+"/"+Total+" · прошли "+Passed+" · не прошли "+(Checked-Passed);}}
  }
 
+ internal sealed class AutomaticPublicRoutes {
+  PublicProxySearch search;
+  bool unavailable;
+  internal PublicProxyScan Latest {get;private set;}
+  internal bool HasRemaining {get {return !unavailable&&(search==null||search.HasRemaining);}}
+
+  internal string Next(string service,IProgress<string> progress,CancellationToken token) {
+   token.ThrowIfCancellationRequested();
+   if(search==null) {
+    if(progress!=null)progress.Report("Загружаем список публичных прокси…");
+    try {search=new PublicProxySearch(PublicProxyCandidates.LoadCandidates());}
+    catch(IOException) {unavailable=true;throw;}
+   }
+   Latest=search.Next(uri=>AutomaticAiRoute.ProbePublic(uri,service),progress,token);
+   return Latest.Proxy;
+  }
+ }
+
  internal static class AutomaticAiRoute {
   internal static readonly string[] Services={"Gemini","Antigravity","Codex","Claude","Cursor"};
   const int ProbeTimeout=6500;
@@ -47,16 +64,16 @@ namespace DevProxyApp {
   sealed class Check {
    internal readonly string Host, Path, Body, Headers, ContentType;
    internal readonly Func<int,bool> Accept;
-   internal readonly bool GoogleLogin;
-   internal Check(string host,string path,Func<int,bool> accept,string body=null,string headers=null,bool googleLogin=false,string contentType="application/json") {
-    Host=host;Path=path;Accept=accept;Body=body;Headers=headers;GoogleLogin=googleLogin;ContentType=contentType;
+   internal readonly bool GoogleLogin, Supplemental;
+   internal Check(string host,string path,Func<int,bool> accept,string body=null,string headers=null,bool googleLogin=false,string contentType="application/json",bool supplemental=false) {
+    Host=host;Path=path;Accept=accept;Body=body;Headers=headers;GoogleLogin=googleLogin;ContentType=contentType;Supplemental=supplemental;
    }
   }
 
   static readonly Check[] AntigravityApiChecks={
    new Check("cloudcode-pa.googleapis.com",AntigravityDiagnostics.ModelProbePath,status=>status==401,"{}"),
-   new Check("daily-cloudcode-pa.googleapis.com",AntigravityDiagnostics.ModelProbePath,status=>status==401,"{}"),
-   new Check("aicode.googleapis.com","/",status=>Ok(status)||status==401||status==404)
+   new Check("daily-cloudcode-pa.googleapis.com",AntigravityDiagnostics.ModelProbePath,status=>status==401,"{}",supplemental:true),
+   new Check("aicode.googleapis.com","/",status=>Ok(status)||status==401||status==404,supplemental:true)
   };
 
   static bool Ok(int status) {return status>=200&&status<300;}
@@ -71,7 +88,7 @@ namespace DevProxyApp {
    switch(service) {
     case "Gemini": return new[]{
      new Check("gemini.google.com","/app",Ok,googleLogin:true),
-     new Check("geminiweb-pa.clients6.google.com","/",ApiAvailable)
+     new Check("geminiweb-pa.clients6.google.com","/",ApiAvailable,supplemental:true)
     };
     case "Antigravity": return new[]{
      new Check("accounts.google.com","/o/oauth2/v2/auth?client_id=dagami-connection-check.invalid&response_type=code",
@@ -87,30 +104,53 @@ namespace DevProxyApp {
    }
   }
 
-  internal static bool SupportsDns(string service) {return service=="Gemini"||service=="Antigravity";}
+  internal static bool SupportsDns(string service) {return Array.IndexOf(Services,service)>=0;}
+
+  internal static int Stage(AiRoute route) {
+   if(route.Dns!=null)return route.Proxy==null||route.Proxy=="direct"?0:2;
+   return route.Proxy=="direct"?3:1;
+  }
 
   internal static List<AiRoute> Candidates(string service,AiRoute current,bool hasKey,string custom,string dns,bool allowPublic) {
    var routes=new List<AiRoute>();
    Action<AiRoute> add=route=>{if(!routes.Exists(route.SameRoute))routes.Add(route);};
-   bool dnsSupported=SupportsDns(service);
-   if(current!=null&&(!current.PublicProxy||allowPublic)&&
-      (current.Proxy!=null||dnsSupported&&current.Dns!=null))add(current);
-   if(hasKey)add(new AiRoute("Dagami по ключу",ManagedAccess.Profile,null));
-   if(hasKey)add(new AiRoute("Приватные прокси по ключу",ManagedAccess.PaidProfile,null));
-   if(custom!=null&&custom!="direct")add(new AiRoute("Свой прокси",custom,null));
-   if(dnsSupported) {
+   if(SupportsDns(service)) {
     if(dns!=null)add(new AiRoute("Выбранный DNS",null,dns));
-    add(new AiRoute("Dagami DNS / MagicDNS",null,"dns.dagami.ru"));
+    foreach(var provider in DnsCatalogue.Options())add(new AiRoute(provider.Name,null,provider.Url));
+    add(new AiRoute("Dagami DNS",null,"dns.dagami.ru"));
     add(new AiRoute("Резервный Dagami DoH",null,DagamiReserveDoh));
-    if(service=="Antigravity")add(new AiRoute("MagicDNS",null,DnsProviders.MagicDnsHost));
+    add(new AiRoute("MagicDNS",null,DnsProviders.MagicDnsHost));
     add(new AiRoute("Comss.one",null,"dns.comss.one"));
     add(new AiRoute("GeoHide",null,"dns.geohide.ru"));
-    foreach(var provider in DnsCatalogue.Options().Take(4))add(new AiRoute(provider.Name,null,provider.Url));
-    if(service=="Antigravity"&&custom!=null&&custom!="direct")
-     add(new AiRoute("Smart DNS + свой прокси",custom,dns??"dns.dagami.ru"));
    }
-   if(custom=="direct")add(new AiRoute("Прямой маршрут / системный VPN","direct",null));
-   return routes;
+   if(current!=null&&(!current.PublicProxy||allowPublic)&&
+      (!ManagedAccess.IsProfile(current.Proxy)||hasKey)&&
+      (current.Proxy!=null||current.Dns!=null))add(current);
+   if(custom!=null&&custom!="direct")add(new AiRoute("Свой прокси",custom,null));
+   foreach(var route in CombinedRoutes(routes.Where(route=>Stage(route)==1),routes.Where(route=>Stage(route)==0)).ToArray())
+    add(route);
+   add(new AiRoute("Системный маршрут","direct",null));
+   return routes.OrderBy(Stage).ToList();
+  }
+
+  internal static IEnumerable<AiRoute> CombinedRoutes(IEnumerable<AiRoute> proxies,IEnumerable<AiRoute> resolvers) {
+   var dns=new HashSet<string>();
+   var uniqueResolvers=resolvers.Where(resolver=>dns.Add(resolver.Dns)).ToArray();
+   foreach(var proxy in proxies) {
+    // Managed modes resolve destinations at the gateway.
+    if(ManagedAccess.IsProfile(proxy.Proxy))continue;
+    foreach(var resolver in uniqueResolvers)
+     yield return new AiRoute(resolver.Name+" + "+proxy.Name,proxy.Proxy,resolver.Dns,proxy.PublicProxy);
+   }
+  }
+
+  internal static IEnumerable<AiRoute> PublicProxyCombinations(PublicProxyScan scan,IList<AiRoute> configured) {
+   if(scan==null)yield break;
+   var proxies=scan.RespondedNumbers().Select(number=>new AiRoute("публичный прокси №"+number,scan.Address(number),null,true));
+   var known=new HashSet<Tuple<string,string>>(configured.Where(route=>Stage(route)==2)
+    .Select(route=>Tuple.Create(route.Proxy,route.Dns)));
+   foreach(var route in CombinedRoutes(proxies,configured.Where(route=>Stage(route)==0)))
+    if(known.Add(Tuple.Create(route.Proxy,route.Dns)))yield return route;
   }
 
   internal static List<AiRoute> BackgroundAntigravityCandidates(IEnumerable<AiRoute> candidates,AiRoute current,
@@ -124,8 +164,8 @@ namespace DevProxyApp {
 
   internal static string Probe(AiRoute route,string service) {
    using(var bridge=new LocalProxyBridge()) {
-    if(!bridge.Start(0,route.Proxy??"direct",route.ProbeDns(service)))return "временный мост не запустился";
-    return VerifyRunning(bridge.BoundPort,service);
+    if(!bridge.Start(0,route.Proxy??"direct",route.Dns))return "временный мост не запустился";
+    return VerifyRunning(bridge.BoundPort,service,ManagedAccess.IsProfile(route.Proxy));
    }
   }
 
@@ -147,7 +187,7 @@ namespace DevProxyApp {
 
   internal static string VerifyAntigravity(LocalProxyBridge bridge,HashSet<IPAddress> refused) {
    if(bridge==null)return "локальный мост не запустился";
-   if(refused.Count==0&&bridge.SelectedDnsProvider==null)return VerifyRunning(bridge.BoundPort,"Antigravity");
+   if(refused.Count==0&&bridge.SelectedDnsProvider==null)return VerifyRunning(bridge.BoundPort,"Antigravity",bridge.IsManagedRoute);
    int pid;
    using(var process=Process.GetCurrentProcess())pid=process.Id;
    long before=bridge.AntigravityApiConnections;
@@ -171,12 +211,12 @@ namespace DevProxyApp {
    return shared==null?null:"повторяет адрес Smart DNS с региональным отказом ("+shared+")";
   }
 
-  internal static string VerifyRunning(int port,string service) {
-   return VerifyChecks(port,Checks(service));
+  internal static string VerifyRunning(int port,string service,bool managed=false) {
+   return VerifyChecks(port,Checks(service),managed?15000:ProbeTimeout);
   }
 
   internal static string VerifySystem(string service,bool proxy) {
-   foreach(var check in Checks(service)) {
+   foreach(var check in Checks(service).Where(check=>!check.Supplemental)) {
     try {
      var request=(HttpWebRequest)WebRequest.Create("https://"+check.Host+check.Path);
      request.Proxy=proxy?WebRequest.GetSystemWebProxy():null;
@@ -202,26 +242,41 @@ namespace DevProxyApp {
   }
 
   internal static string AntigravityApiReport(int port) {
-   string failure=VerifyChecks(port,AntigravityApiChecks);
+   string failure=VerifyChecks(port,AntigravityApiChecks,includeSupplemental:true);
    return failure==null
     ?"API Antigravity: сетевые проверки прошли. Вход и ответ модели проверяются в Antigravity."
     :"API Antigravity: "+failure+".";
   }
 
-  static string VerifyChecks(int port,Check[] checks) {
-    if(port<=0)return "локальный мост не запустился";
-    var errors=new string[checks.Length];
-    Parallel.For(0,checks.Length,index=>{
-     var check=checks[index];
+  static string VerifyChecks(int port,Check[] checks,int timeout=ProbeTimeout,bool includeSupplemental=false) {
+   if(port<=0)return "локальный мост не запустился";
+   var errors=new string[checks.Length];
+   Parallel.For(0,checks.Length,index=>{
+    var check=checks[index];
+    if(check.Supplemental&&!includeSupplemental)return;
+    for(int attempt=0;attempt<2;attempt++) {
      try {
       string location;
-      int status=AntigravityDiagnostics.ProbeHttpStatus(check.Host,check.Path,check.Body,port,check.Headers,ProbeTimeout,out location,check.ContentType);
-      if(!check.Accept(status)&&!(check.GoogleLogin&&IsGoogleLoginRedirect(status,location)))errors[index]=check.Host+" — HTTP "+status;
+      int status=AntigravityDiagnostics.ProbeHttpStatus(check.Host,check.Path,check.Body,port,check.Headers,timeout,out location,check.ContentType);
+      if(check.Accept(status)||(check.GoogleLogin&&IsGoogleLoginRedirect(status,location)))return;
+      if(attempt==0&&RetryableStatus(status))continue;
+      errors[index]=check.Host+" — HTTP "+status;
+      return;
      } catch(Exception error) {
-      errors[index]=check.Host+" — "+error.GetType().Name;
+      var failure=error as UpstreamConnectException;
+      bool transient=error is TimeoutException||error is System.Net.Sockets.SocketException||error is ObjectDisposedException
+       ||error is EndOfStreamException||failure!=null&&RetryableStatus(failure.Status);
+      if(attempt==0&&transient)continue;
+      errors[index]=check.Host+" — "+error.Message;
+      return;
      }
-    });
-    return Array.Exists(errors,error=>error!=null)?string.Join("; ",Array.FindAll(errors,error=>error!=null)):null;
+    }
+   });
+   return Array.Exists(errors,error=>error!=null)?string.Join("; ",Array.FindAll(errors,error=>error!=null)):null;
+  }
+
+  static bool RetryableStatus(int status) {
+   return status==408||status==429||status==502||status==503||status==504;
   }
 
   internal static async Task StartAndVerify(Func<int> start,Func<int,Task<string>> verify,Action persist) {
@@ -232,44 +287,82 @@ namespace DevProxyApp {
    persist();
   }
 
-  internal static AiRouteSelection Select(IList<AiRoute> routes,Func<AiRoute,string> probe,Func<string> findPublic,
-   IProgress<AiRouteProgress> progress=null) {
-   var result=new AiRouteSelection();
-   var errors=new string[routes.Count];
-   var gate=new object();
-   int completed=0,passed=0;
-   Action<int> check=index=>{
-    try {errors[index]=probe(routes[index]);}
-    catch(IOException error) {errors[index]="сбой подключения ("+error.GetType().Name+")";}
-    catch(TimeoutException) {errors[index]="истёк тайм-аут";}
-    lock(gate) {
-     if(errors[index]==null)passed++;
-     completed++;
-     if(progress!=null)progress.Report(new AiRouteProgress(completed,routes.Count,passed));
+  internal static void SaveProfile(ConfigManager config,AiRoute route) {
+   config.ChangeConnection(settings=>{
+    if(route.Proxy!=null) {
+     string custom=settings.SavedCustomProxy;
+     settings.LastProxy=route.Proxy;
+     settings.PublicProxySelected=route.PublicProxy;
+     settings.CustomProxy=route.PublicProxy||ManagedAccess.IsProfile(route.Proxy)?custom:route.Proxy;
+     string mode=ManagedAccess.IsPaidProfile(route.Proxy)?"paid":ManagedAccess.IsProfile(route.Proxy)?"key":route.PublicProxy?"public":"custom";
+     settings.SetProxySelectionDraft(mode,settings.CustomProxy,settings.SavedProxyRequireGemini);
     }
-   };
-   if(routes.Count>0) {
-    if(progress!=null)progress.Report(new AiRouteProgress(0,routes.Count,0));
-    check(0);
-    if(errors[0]==null)result.Route=routes[0];
-    else {
-     if(routes.Count>1)Parallel.For(1,routes.Count,new ParallelOptions{MaxDegreeOfParallelism=4},check);
-     for(int i=0;i<routes.Count;i++) {
-      if(errors[i]!=null)result.Report.Add("№"+(i+1)+" "+routes[i].Name+" — "+errors[i]);
-      else if(result.Route==null)result.Route=routes[i];
-      else result.Alternatives.Add(routes[i]);
+    settings.UseProxy=route.Proxy!=null;
+    settings.UseDagamiDns=route.Dns!=null;
+    if(route.Dns!=null)settings.DnsHost=route.Dns;
+   });
+  }
+
+  internal static AiRouteSelection Select(IList<AiRoute> routes,Func<AiRoute,string> probe,Func<string> findPublic,
+   IProgress<AiRouteProgress> progress=null,Func<IEnumerable<AiRoute>> publicCombinations=null,
+   CancellationToken token=default(CancellationToken)) {
+   const int parallelism=4;
+   var result=new AiRouteSelection();
+   var pending=new List<AiRoute>(routes);
+   var gate=new object();
+   var clock=Stopwatch.StartNew();
+   int checkedCount=0,passed=0,start=0;
+   bool publicPending=findPublic!=null||publicCombinations!=null;
+   if(progress!=null)progress.Report(new AiRouteProgress(0,pending.Count,0));
+   while(result.Route==null) {
+    token.ThrowIfCancellationRequested();
+    if(publicPending&&(start==pending.Count||Stage(pending[start])>=2)) {
+     publicPending=false;
+     if(findPublic!=null) {
+      try {
+       string proxy=findPublic();
+       if(proxy!=null) {
+        result.Route=new AiRoute("Публичный прокси",proxy,null,true);
+        break;
+       }
+       result.Report.Add("Публичный прокси — в списке не осталось подходящих адресов");
+      } catch(IOException) {result.Report.Add("Публичный прокси — список адресов недоступен");}
+     }
+     if(publicCombinations!=null) {
+      int direct=pending.FindIndex(start,route=>Stage(route)==3);
+      pending.InsertRange(direct<0?pending.Count:direct,publicCombinations());
      }
     }
+    if(start==pending.Count)break;
+    int stage=Stage(pending[start]),end=start+1;
+    while(end<pending.Count&&end-start<parallelism&&Stage(pending[end])==stage)end++;
+    var errors=new string[end-start];
+    Parallel.For(start,end,new ParallelOptions{MaxDegreeOfParallelism=parallelism,CancellationToken=token},index=>{
+     string failure;
+     try {failure=probe(pending[index]);}
+     catch(IOException error) {failure="сбой подключения ("+error.GetType().Name+")";}
+     catch(TimeoutException) {failure="истёк тайм-аут";}
+     catch(System.Net.Sockets.SocketException error) {failure="сбой подключения ("+error.SocketErrorCode+")";}
+     errors[index-start]=failure;
+     lock(gate) {
+      if(failure==null)passed++;
+      checkedCount++;
+      if(progress!=null&&(checkedCount==pending.Count||clock.ElapsedMilliseconds>=250)) {
+       progress.Report(new AiRouteProgress(checkedCount,pending.Count,passed));
+       clock.Restart();
+      }
+     }
+    });
+    for(int i=start;i<end;i++) {
+     string failure=errors[i-start];
+     if(failure!=null)result.Report.Add(pending[i].Name+" — "+failure);
+     else if(result.Route==null)result.Route=pending[i];
+     else result.Alternatives.Add(pending[i]);
+    }
+    start=end;
    }
-   result.Progress=new AiRouteProgress(completed,routes.Count,passed);
-   if(result.Route!=null||findPublic==null)return result;
-   try {
-    string proxy=findPublic();
-    if(proxy!=null)result.Route=new AiRoute("Публичный прокси",proxy,null,true);
-    else result.Report.Add("Публичный прокси — ни один адрес не прошёл проверку сервиса");
-   } catch(IOException) {
-    result.Report.Add("Публичный прокси — список адресов недоступен");
-   }
+   result.Remaining=pending.GetRange(start,pending.Count-start);
+   result.Progress=new AiRouteProgress(checkedCount,pending.Count,passed);
    return result;
   }
  }

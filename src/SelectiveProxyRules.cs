@@ -13,6 +13,7 @@ namespace DevProxyApp {
   const string State = @"Software\Dagami\SelectiveProxy";
   const string AutoConfig = "AutoConfigURL";
   const string Owner = "OwnedPac";
+  const string Pending = "PendingPac";
 
   [DllImport("wininet.dll", EntryPoint="InternetSetOptionW", SetLastError=true)]
   static extern bool InternetSetOption(IntPtr handle,int option,IntPtr data,int length);
@@ -22,26 +23,30 @@ namespace DevProxyApp {
    InternetSetOption(IntPtr.Zero,37,IntPtr.Zero,0); // INTERNET_OPTION_REFRESH
   }
 
+  static bool IsOwned(object current,object owned,object pending) {
+   return current is string && ((string)current).Length>0 &&
+    (object.Equals(current,owned)||object.Equals(current,pending));
+  }
+
   public static string ActiveUrl() {
    using(var state=Registry.CurrentUser.OpenSubKey(State))
    using(var settings=Registry.CurrentUser.OpenSubKey(InternetSettings)) {
-    string owned=state==null?null:state.GetValue(Owner) as string;
-    return !string.IsNullOrEmpty(owned)&&settings!=null&&
-        string.Equals(settings.GetValue(AutoConfig) as string,owned,StringComparison.Ordinal)?owned:null;
+    object current=settings==null?null:settings.GetValue(AutoConfig);
+    return state!=null && IsOwned(current,state.GetValue(Owner),state.GetValue(Pending))?(string)current:null;
    }
   }
 
   public static bool Disable() {
    using(var state=Registry.CurrentUser.OpenSubKey(State,true))
    using(var settings=Registry.CurrentUser.OpenSubKey(InternetSettings,true)) {
-    string owned=state==null?null:state.GetValue(Owner) as string;
-    if(string.IsNullOrEmpty(owned)||settings==null)return false;
-    bool removed=string.Equals(settings.GetValue(AutoConfig) as string,owned,StringComparison.Ordinal);
+    if(state==null||settings==null)return false;
+    bool removed=IsOwned(settings.GetValue(AutoConfig),state.GetValue(Owner),state.GetValue(Pending));
     if(removed) {
      settings.DeleteValue(AutoConfig,false);
      Refresh();
     }
     state.DeleteValue(Owner,false);
+    state.DeleteValue(Pending,false);
     return removed;
    }
   }
@@ -52,12 +57,16 @@ namespace DevProxyApp {
    using(var settings=Registry.CurrentUser.CreateSubKey(InternetSettings))
    using(var state=Registry.CurrentUser.CreateSubKey(State)) {
     var current=settings.GetValue(AutoConfig);
-    if((current!=null&&!object.Equals(current,"")&&!object.Equals(current,url)) ||
+    if((current!=null&&!object.Equals(current,"")&&!IsOwned(current,state.GetValue(Owner),state.GetValue(Pending))) ||
        object.Equals(settings.GetValue("ProxyEnable"),1))
      throw new InvalidOperationException("В Windows уже настроен другой прокси. Отключите его перед включением Dagami.");
+    // Either marker identifies our active PAC if the process stops mid-switch.
+    if(IsOwned(current,state.GetValue(Owner),state.GetValue(Pending)))
+     state.SetValue(Owner,current,RegistryValueKind.String);
+    state.SetValue(Pending,url,RegistryValueKind.String);
+    settings.SetValue(AutoConfig,url,RegistryValueKind.String);
     state.SetValue(Owner,url,RegistryValueKind.String);
-    try {settings.SetValue(AutoConfig,url,RegistryValueKind.String);}
-    catch {state.DeleteValue(Owner,false);throw;}
+    state.DeleteValue(Pending,false);
    }
    Refresh();
   }

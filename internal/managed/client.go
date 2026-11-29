@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,13 +20,10 @@ const BotKeyURL = BotChat + "?start=dagamikey"
 const Bootstrap = "https://test-dns.dagami.ru:9443"
 const bootstrapAuthority = "test-dns.dagami.ru:9443"
 const Control = "https://dns.dagami.ru"
+const controlMirror = "https://dagami.ru"
+const controlAttemptTimeout = 5 * time.Second
 
-func controlEndpoint(endpoint *url.URL) string {
-	if endpoint.Host == bootstrapAuthority {
-		return Control
-	}
-	return endpoint.String()
-}
+var controlOrigins = []string{Control, controlMirror, Bootstrap}
 
 func ValidAccessCode(code string) bool {
 	raw, ok := strings.CutPrefix(code, AccessPrefix)
@@ -43,20 +41,48 @@ var activationClient = &http.Client{
 }
 
 func Discover(ctx context.Context) (*url.URL, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, Control+"/v1/config", nil)
+	endpoint, _, err := discoverControl(ctx, activationClient, controlOrigins)
+	return endpoint, err
+}
+
+func discoverControl(ctx context.Context, client *http.Client, origins []string) (*url.URL, int, error) {
+	var last error
+	var legacy bool
+	for i, origin := range origins {
+		attempt, cancel := context.WithTimeout(ctx, controlAttemptTimeout)
+		endpoint, err := discoverAt(attempt, client, origin)
+		cancel()
+		if err == nil {
+			return endpoint, i, nil
+		}
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
+		}
+		var status activationHTTPError
+		if i == 0 && errors.As(err, &status) && status.code == http.StatusNotFound {
+			legacy = true
+		}
+		last = err
+	}
+	if legacy {
+		endpoint, err := Endpoint(Bootstrap)
+		return endpoint, 0, err
+	}
+	return nil, 0, fmt.Errorf("адрес шлюза Dagami недоступен: %w", last)
+}
+
+func discoverAt(ctx context.Context, client *http.Client, origin string) (*url.URL, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/v1/config", nil)
 	if err != nil {
 		return nil, err
 	}
-	response, err := activationClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
-		return Endpoint(Bootstrap)
-	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("шлюз Dagami вернул HTTP %d", response.StatusCode)
+		return nil, activationHTTPError{response.StatusCode, fmt.Sprintf("шлюз Dagami вернул HTTP %d", response.StatusCode)}
 	}
 	var config gatewayConfig
 	if err = json.NewDecoder(io.LimitReader(response.Body, 1024)).Decode(&config); err != nil {
@@ -100,11 +126,74 @@ func sendActivation(ctx context.Context, client *http.Client, endpoint *url.URL,
 }
 
 func sendActivationUsing(ctx context.Context, client *http.Client, endpoint *url.URL, signer ProofSigner, method, path string, body []byte) (PairStatus, error) {
+	if endpoint.Host != bootstrapAuthority {
+		return sendActivationAt(ctx, client, endpoint, endpoint.String(), signer, method, path, body)
+	}
+	return sendActivationOver(ctx, client, endpoint, controlOrigins, signer, method, path, body)
+}
+
+func sendActivationOver(ctx context.Context, client *http.Client, endpoint *url.URL, origins []string, signer ProofSigner, method, path string, body []byte) (PairStatus, error) {
+	var last error
+	checkDelivery := false
+	for _, origin := range origins {
+		if checkDelivery {
+			attempt, cancel := context.WithTimeout(ctx, controlAttemptTimeout)
+			status, err := sendActivationAt(attempt, client, endpoint, origin, signer, http.MethodGet, "/v1/status", nil)
+			cancel()
+			if err != nil {
+				if ctx.Err() != nil {
+					return PairStatus{}, ctx.Err()
+				}
+				continue
+			}
+			if path == "/v1/pair" && status.Active {
+				return status, nil
+			}
+			// Redeem always validates the supplied code, even on an active device.
+		}
+		attempt, cancel := context.WithTimeout(ctx, controlAttemptTimeout)
+		result, err := sendActivationAt(attempt, client, endpoint, origin, signer, method, path, body)
+		cancel()
+		if err == nil {
+			return result, nil
+		}
+		if ctx.Err() != nil {
+			return PairStatus{}, ctx.Err()
+		}
+		var status activationHTTPError
+		if errors.As(err, &status) {
+			if status.code != http.StatusNotFound && status.code != http.StatusRequestTimeout && status.code < 500 {
+				return PairStatus{}, err
+			}
+			checkDelivery = method == http.MethodPost && status.code != http.StatusNotFound
+		} else {
+			var transport *url.Error
+			var response activationResponseError
+			if !errors.As(err, &transport) && !errors.As(err, &response) {
+				return PairStatus{}, err
+			}
+			checkDelivery = method == http.MethodPost
+		}
+		last = err
+	}
+	return PairStatus{}, last
+}
+
+type activationHTTPError struct {
+	code    int
+	message string
+}
+
+func (e activationHTTPError) Error() string { return e.message }
+
+type activationResponseError struct{ error }
+
+func sendActivationAt(ctx context.Context, client *http.Client, endpoint *url.URL, origin string, signer ProofSigner, method, path string, body []byte) (PairStatus, error) {
 	proof, err := SignUsing(signer, endpoint.Host, method, path)
 	if err != nil {
 		return PairStatus{}, err
 	}
-	request, err := http.NewRequestWithContext(ctx, method, controlEndpoint(endpoint)+path, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, method, origin+path, bytes.NewReader(body))
 	if err != nil {
 		return PairStatus{}, err
 	}
@@ -121,20 +210,26 @@ func sendActivationUsing(ctx context.Context, client *http.Client, endpoint *url
 		if path == "/v1/redeem" {
 			switch response.StatusCode {
 			case http.StatusGone:
-				return PairStatus{}, fmt.Errorf("ключ не найден или отозван. Проверьте действующий ключ через /key")
+				return PairStatus{}, activationHTTPError{response.StatusCode, "ключ не найден или отозван. Проверьте действующий ключ через /key"}
 			case http.StatusUnauthorized:
-				return PairStatus{}, fmt.Errorf("шлюз не принял подпись устройства. Проверьте автоматическую синхронизацию времени и попробуйте снова")
+				return PairStatus{}, activationHTTPError{response.StatusCode, "шлюз не принял подпись устройства. Проверьте автоматическую синхронизацию времени и попробуйте снова"}
 			case http.StatusConflict:
-				return PairStatus{}, fmt.Errorf("достигнут лимит устройств. Отзовите старые устройства в Telegram")
+				return PairStatus{}, activationHTTPError{response.StatusCode, "достигнут лимит устройств. Отзовите старые устройства в Telegram"}
 			}
 		}
-		return PairStatus{}, fmt.Errorf("шлюз Dagami вернул HTTP %d", response.StatusCode)
+		return PairStatus{}, activationHTTPError{response.StatusCode, fmt.Sprintf("шлюз Dagami вернул HTTP %d", response.StatusCode)}
 	}
-	var result PairStatus
+	var result struct {
+		Active *bool  `json:"active"`
+		Code   string `json:"code"`
+	}
 	if err = json.NewDecoder(io.LimitReader(response.Body, 1024)).Decode(&result); err != nil {
-		return PairStatus{}, err
+		return PairStatus{}, activationResponseError{err}
 	}
-	return result, nil
+	if result.Active == nil {
+		return PairStatus{}, activationResponseError{errors.New("шлюз не вернул статус устройства")}
+	}
+	return PairStatus{Active: *result.Active, Code: result.Code}, nil
 }
 
 // RedeemUsing supports a non-exportable platform device key. The access code

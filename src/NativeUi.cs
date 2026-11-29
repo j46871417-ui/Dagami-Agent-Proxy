@@ -37,7 +37,7 @@ namespace DevProxyApp
                 _logUpdateQueued = false;
                 if (!_showNativeLog || !Visible || _logQueue.Count == 0) return;
                 foreach (string message in _logQueue)
-                    batch.Append(DateTime.Now.ToString("HH:mm:ss")).Append(' ').AppendLine(message);
+                    batch.AppendLine(message);
                 _logQueue.Clear();
             }
             if (_nativeLog.TextLength + batch.Length > 100000) _nativeLog.Clear();
@@ -249,6 +249,7 @@ namespace DevProxyApp
             if (_showNativeLog) FlushNativeLog();
             if (index == 0) UpdateNativeDetails();
             if (index == 2) _nextDnsUiRead = DateTime.MinValue;
+            if (index == 5) OnBenchPageOpened();
             UpdateNativeStatus();
 
         }
@@ -281,7 +282,7 @@ namespace DevProxyApp
             });
             _appActions.Items.Add(_stopAppItem);
             _removeAppItem = AppMenuItem("Удалить из списка", () => {
-                if (_unpatchAppAction.Enabled) throw new InvalidOperationException("Сначала нажмите «Отменить патч» в карточке приложения.");
+                if (_unpatchAppAction.Enabled) throw new InvalidOperationException("Сначала нажмите «Вернуть запуск» в карточке приложения.");
                 NativeSession session; if (_nativeSessions.TryGetValue(SelectedNativeTarget().Id, out session) && session.RunningProcess != null)
                     throw new InvalidOperationException("Сначала остановите приложение.");
                 if (MessageBox.Show(this, "Удалить «" + SelectedNativeTarget().DisplayName + "» из списка Dagami Agent Proxy? Само приложение останется на компьютере.",
@@ -304,26 +305,12 @@ namespace DevProxyApp
         private bool ConfirmSettingsRestore() {
             return MessageBox.Show(this, "Отменить патч для «" + SelectedNativeTarget().DisplayName +
                 "» и вернуть исходные файлы, настройки и запуск? Ручные изменения управляемых прокси-полей будут заменены.",
-                "Отменить патч", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
-        }
-
-        internal static bool IsDirectProxyValue(string value)
-        {
-            if (string.IsNullOrWhiteSpace(value)) return false;
-            string v = value.Trim();
-            return v.Equals("direct", StringComparison.OrdinalIgnoreCase) ||
-                   v.Equals("none", StringComparison.OrdinalIgnoreCase) ||
-                   v.Equals("прямой", StringComparison.OrdinalIgnoreCase) ||
-                   v.Equals("прямое", StringComparison.OrdinalIgnoreCase);
+                "Вернуть запуск", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
 
         internal static bool HasConfiguredConnection(string proxyValue, bool smartDnsEnabled, bool useProxy = true)
         {
-            Uri parsed;
-            if (useProxy && ManagedAccess.IsProfile(proxyValue)) return ManagedAccess.HasActiveDevice();
-            if (useProxy && (TryParseSupportedProxy(proxyValue, out parsed) || IsDirectProxyValue(proxyValue))) return true;
-            if (smartDnsEnabled) return true;
-            return false;
+            return ApplicationRuntime.HasConfiguredConnection(proxyValue,smartDnsEnabled,useProxy);
         }
 
         private void PatchSelectedNativeTarget()
@@ -344,7 +331,7 @@ namespace DevProxyApp
                     Logger.Log("[Patch] " + target.DisplayName + ": " + result); success = true;
                 } catch (Exception ex) { result = ex.Message; Logger.Log("[Patch] " + ex.GetType().Name + ": " + result); }
                 try { BeginInvoke(new Action(() => {
-                    _nativeBusy = false; _patchInProgress = false; _patchAppAction.Text = "Пропатчить";
+                    _nativeBusy = false; _patchInProgress = false; _patchAppAction.Text = "Настроить запуск";
                     SetNativeButtonsEnabled(true); UpdateNativeDetails(); QueueClientStatus(true);
                     if (success && !_preview && !NativeStartup.Current.IsEnabled()) { try { NativeStartup.Current.SetEnabled(true); ReadStartupState(); } catch { } }
                     _appFeedback.Text = success?"Настройка завершена — подробности в отчёте.":result;
@@ -713,7 +700,7 @@ namespace DevProxyApp
             _appFeedback.Text = "Проверяем запуск приложения…";
             Action selectedAction = null;
             try {
-                var check = await System.Threading.Tasks.Task.Run(() => CheckAppFiles(target));
+                var check = await System.Threading.Tasks.Task.Run(() => ApplicationRuntime.CheckAppFiles(target));
                 if (IsDisposed || Disposing) return;
                 if (_targetList.SelectedItems.Count == 0 || !ReferenceEquals(_targetList.SelectedItems[0].Tag, target)) {
                     _appFeedback.Text = "Выберите приложение и повторите проверку.";
@@ -735,7 +722,7 @@ namespace DevProxyApp
                     actionText = check.IsCommand ? "Исправить команду" : "Исправить ярлык";
                     action = RepairNativeLauncher;
                 } else if (NeedsClientPreparation(check.ClientStatus)) {
-                    report += "\r\n\r\nВосстановите исходный клиент, затем нажмите «Пропатчить» в карточке приложения.";
+                    report += "\r\n\r\nВосстановите исходный клиент, затем нажмите «Настроить запуск» в карточке приложения.";
                     actionText = "Восстановить Antigravity";
                     action = () => RunAntigravityOperation("restore");
                 } else if (ClientCheckFailed(check.ClientStatus) || check.LauncherReadFailed) {
@@ -762,31 +749,6 @@ namespace DevProxyApp
                 }
             }
             if (selectedAction != null && !IsDisposed && !Disposing) ExecuteNativeAction(selectedAction);
-        }
-
-        internal sealed class AppFileCheck {
-            public bool Installed, IsCommand, CanRepairLauncher, LauncherReadFailed;
-            public string Launcher, ClientStatus;
-        }
-
-        internal static AppFileCheck CheckAppFiles(AppTarget target)
-        {
-            var result = new AppFileCheck { Installed = target.IsInstalled, IsCommand = NativeCliApps.IsCommandTarget(target) };
-            string label = result.IsCommand ? "Команда CLI" : "Ярлыки";
-            string issue;
-            try {
-                int count = result.IsCommand ? NativeCliApps.Current.VerifiedCount(target.Id, out issue) :
-                    NativeShortcuts.Current.VerifiedCount(target.Id, target, out issue);
-                result.CanRepairLauncher = issue != null;
-                result.Launcher = label + " · " + (issue ?? (count == 0 ? "обычный запуск" : "настроен запуск через Dagami"));
-            } catch (Exception error) {
-                Logger.Log("[App check] " + BugReports.Clean(error.ToString()));
-                result.Launcher = label + " · не удалось прочитать настройки.";
-                result.LauncherReadFailed = true;
-            }
-            if (result.Installed && AntigravityIntegration.Supports(target.ExePath))
-                result.ClientStatus = AntigravityIntegration.ClientPreparationStatus(target.ExePath);
-            return result;
         }
 
         private static Form BuildAppCheckDialog(string appName, string report, string actionText)
@@ -850,11 +812,11 @@ namespace DevProxyApp
             UpdateAppRunStatus(target, running ? session : null);
             _shortcutExplanation.Text = target == null ? "Выберите приложение, чтобы настроить его ярлыки." : _shortcutIssue != null ?
                 (_shortcutIssue.TrimEnd('.') + ". Нажмите «Проверить и восстановить».") : needsClientPreparation ?
-                "Нажмите «Проверить и восстановить», верните исходный клиент и снова нажмите «Пропатчить»." : invalidRecovery ?
+                "Нажмите «Проверить и восстановить», верните исходный клиент и снова нажмите «Настроить запуск»." : invalidRecovery ?
                 "Dagami не смог проверить данные Antigravity. Нажмите «Проверить и восстановить» для подробностей." :
                 !target.IsInstalled ? "Нажмите «Проверить и восстановить», чтобы обновить список установленных приложений." :
                 (_shortcutRecords > 0 ? "Открывайте настроенный ярлык: Dagami запустится в фоне." :
-                "Нажмите «Пропатчить», чтобы настроить обычный запуск через Dagami.");
+                "Нажмите «Настроить запуск», чтобы настроить обычный запуск через Dagami.");
 
             if (target != null && target.IsInstalled) {
                 string launcher = cli ? "Команда CLI" : "Ярлыки";
@@ -866,7 +828,7 @@ namespace DevProxyApp
             if(target!=null&&ApplicationSupport.Kind(target)=="git")_shortcutState.Text="Команда dagami-git: " + (_shortcutRecords > 0 && _shortcutIssue == null ? "настроена" : "не настроена");
             if(_blockAntigravityUpdates!=null){_updatingBlockUpdates=true;_blockAntigravityUpdates.Checked=ConfigManager.Instance.BlockAntigravityUpdates;_blockAntigravityUpdates.Visible=target==null||AntigravityIntegration.Supports(target.ExePath);_updatingBlockUpdates=false;}
             if(_clientPreparationStatus!=null)_clientPreparationStatus.Text=_clientStatusText==null?"":(_clientStatusText+(ConfigManager.Instance.BlockAntigravityUpdates?" · Обновления через мост: блокируются":" · Обновления через мост: разрешены"));
-            if(cli&&!needsRepair)_shortcutExplanation.Text=_shortcutRecords>0?"Команда настроена. Перезапустите терминал.":"Нажмите «Пропатчить», затем перезапустите терминал.";
+            if(cli&&!needsRepair)_shortcutExplanation.Text=_shortcutRecords>0?"Команда настроена. Перезапустите терминал.":"Нажмите «Настроить запуск», затем перезапустите терминал.";
             if (running && !needsRepair) _shortcutExplanation.Text = "Чтобы завершить сессию, откройте контекстное меню строки приложения и выберите «Остановить».";
         }
 
@@ -903,7 +865,7 @@ namespace DevProxyApp
             if (!useProxy) return proxy;
             if (ManagedAccess.IsPaidProfile(proxy)) return ManagedAccess.PaidProfile;
             if (ManagedAccess.IsProfile(proxy)) return ManagedAccess.Profile;
-            if (IsDirectProxyValue(proxy) || (string.IsNullOrEmpty(proxy) && useDns)) return "direct";
+            if (ApplicationRuntime.IsDirectProxyValue(proxy) || (string.IsNullOrEmpty(proxy) && useDns)) return "direct";
             Uri parsed;
             if (!TryParseSupportedProxy(proxy, out parsed))
                 throw new InvalidOperationException("Укажите HTTP-, HTTPS- или SOCKS-прокси (например http://host:8080) или оставьте поле пустым для работы через Smart DNS.");
@@ -912,25 +874,12 @@ namespace DevProxyApp
             return proxy;
         }
 
-        internal static string NormalizeCustomProxy(string raw, int bridgePort)
-        {
-            string value = (raw ?? "").Trim();
-            if (IsDirectProxyValue(value)) return "direct";
-            if (!value.Contains("://") && value.Contains(":")) value = "http://" + value;
-            Uri proxy;
-            if (value.Length > 2048 || !TryParseSupportedProxy(value, out proxy) || UpstreamProxyDiagnostics.IsDnsEndpointMistakenForProxy(value))
-                throw new ArgumentException("Укажите HTTP, HTTPS, SOCKS4/4a, SOCKS5 или socks5s:// для SOCKS5 поверх TLS. Для системного VPN введите direct.");
-            if (LocalProxyBridge.IsBridgeEndpoint(proxy, bridgePort))
-                throw new ArgumentException("Этот порт занят мостом Dagami. Введите порт вашего прокси.");
-            return value;
-        }
-
         private bool SaveNativeSettings()
         {
             bool useProxy = _useProxyCheckBox != null ? _useProxyCheckBox.Checked : ConfigManager.Instance.UseProxy;
             bool useDns = _dnsEnabled.Checked;
             string proxy = NormalizeSavedProxy(ConfigManager.Instance.LastProxy, useProxy, useDns);
-            if (useProxy && (ManagedAccess.IsProfile(proxy) || ConfigManager.Instance.PublicProxySelected)) useDns = false;
+            if (useProxy && ManagedAccess.IsProfile(proxy)) useDns = false;
             string dns = _dnsBox.Text.Trim().TrimEnd('.');
             if (string.IsNullOrEmpty(dns)) dns = "dns.dagami.ru";
             if (!DnsProviders.IsValidSpec(dns))
@@ -1140,20 +1089,20 @@ namespace DevProxyApp
                 bool managed = config.UseProxy && ManagedAccess.IsProfile(config.LastProxy);
                 bool paired = ManagedAccess.HasActiveDevice();
                 bool needsPairing = managed && !paired;
-                string route = managed ? (ManagedAccess.IsPaidProfile(config.LastProxy)?"Приватные прокси по ключу":"Прокси Dagami") : config.UseProxy && !IsDirectProxyValue(config.LastProxy)
+                string route = managed ? (ManagedAccess.IsPaidProfile(config.LastProxy)?"Приватные прокси по ключу":"Прокси Dagami") : config.UseProxy && !ApplicationRuntime.IsDirectProxyValue(config.LastProxy)
                     ? (config.PublicProxySelected ? "Публичный прокси" : "Свой прокси") : config.UseDagamiDns ? "Smart DNS" : "Системный маршрут / VPN";
                 if (config.UseProxy && config.PublicProxySelected && _bridgePort > 0 && _publicRouteNumber > 0 && config.LastProxy == _numberedPublicRoute)
                     route += " №" + _publicRouteNumber;
                 string routeState = route;
+                if(config.UseDagamiDns&&config.UseProxy&&!managed&&!ApplicationRuntime.IsDirectProxyValue(config.LastProxy))routeState+=" + DNS";
                 if (managed) routeState += needsPairing ? (_activationKeySaved ? " · ключ сохранён, ожидает активации" : " · требуется активация ключа") :
                     _bridgePort > 0 ? " · устройство привязано, локальный мост запущен" : " · устройство привязано, локальный мост остановлен";
-                else if (!paired && _activationKeySaved) routeState += " · ключ Dagami ожидает активации";
                 if (!string.IsNullOrEmpty(config.LastLoadError)) routeState = "Не удалось загрузить настройки. Сохраните подключение заново.";
                 _connectionSummary.Text = routeState;
                 RefreshWindowsProxyStatus(routeState);
                 if (_managedRouteAction != null) _managedRouteAction.Text = paired
                     ? "Заменить ключ прокси" : _activationKeySaved ? "Проверить сохранённый ключ" : "Добавить ключ прокси";
-                _connectionAction.Text = needsPairing ? "Подключить" : "Настройки";
+                _connectionAction.Text = "Настройки";
             }
 
 
@@ -1177,15 +1126,14 @@ namespace DevProxyApp
                     foreach(ListViewItem item in _targetList.Items)item.Selected=((AppTarget)item.Tag).Id==existing.Id;
                     _appFeedback.Text="Приложение уже есть в списке: "+existing.DisplayName+". Выбрана существующая запись.";return;
                 }
-                string id = StableTargetId(path);
-                var candidate=new AppTarget{Id=id,ExePath=path,IsCustom=true};
+                var candidate=new AppTarget{ExePath=path,IsCustom=true};
                 using (var dialog = new Form {
                     Text = "Добавить приложение", ClientSize = new Size(540, 290),
                     StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
                     MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, Font = Font
                 }) {
                     var name = new TextBox { Left = 16, Top = 38, Width = 508, Text = Path.GetFileNameWithoutExtension(path), MaxLength = 80 };
-                    var details = new TextBox { Left=16,Top=78,Width=508,Height=150,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Text=ApplicationSupport.Describe(candidate)+"\r\n\r\nДобавление само по себе не меняет приложение. «Пропатчить» подготавливает обычный запуск. Smart DNS покрывает известные домены Google; для остальных адресов используется прокси или маршрут Windows. Вход и ответ модели проверяются отдельно." };
+                    var details = new TextBox { Left=16,Top=78,Width=508,Height=150,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Text=ApplicationSupport.Describe(candidate)+"\r\n\r\nДобавление само по себе не меняет приложение. «Настроить запуск» подготавливает обычный запуск. Smart DNS покрывает известные домены Google; для остальных адресов используется прокси или маршрут Windows. Вход и ответ модели проверяются отдельно." };
                     var ok = new Button { Left = 310, Top = 246, Width = 100, Text = "Добавить", DialogResult = DialogResult.OK };
                     var cancel = new Button { Left = 420, Top = 246, Width = 104, Text = "Отмена", DialogResult = DialogResult.Cancel };
                     dialog.Controls.AddRange(new Control[] {
@@ -1194,18 +1142,8 @@ namespace DevProxyApp
                     dialog.AcceptButton = ok;
                     dialog.CancelButton = cancel;
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                    AppTarget target = ConfigManager.Instance.CustomTargets.Find(x => x.Id == id);
-                    bool added=target==null;string oldName=target==null?null:target.DisplayName;
-                    if (target == null) {
-                        target = new AppTarget { Id = id, ExePath = path, IsCustom = true };
-                        ConfigManager.Instance.CustomTargets.Add(target);
-                    }
-                    target.DisplayName = string.IsNullOrWhiteSpace(name.Text) ? Path.GetFileNameWithoutExtension(path) : name.Text.Trim();
-                    if(!ConfigManager.Instance.Save()) {
-                        if(added)ConfigManager.Instance.CustomTargets.Remove(target);else target.DisplayName=oldName;
-                        throw new IOException("Не удалось сохранить добавленное приложение. "+ConfigManager.Instance.LastSaveError);
-                    }
-                    RefreshNativeTargets(id);
+                    var target=ApplicationRuntime.Register(ConfigManager.Instance,path,name.Text);
+                    RefreshNativeTargets(target.Id);
                     Logger.Log("[✓] Приложение добавлено: " + target.DisplayName);
                 }
             }
@@ -1217,7 +1155,7 @@ namespace DevProxyApp
             if (!target.IsCustom) throw new InvalidOperationException("Из списка можно удалить только добавленные вручную приложения.");
             NativeSession active;
             if(_nativeSessions.TryGetValue(target.Id,out active)&&active.RunningProcess!=null)throw new InvalidOperationException("Сначала выберите «Остановить» в контекстном меню строки приложения.");
-            if(TargetPatchState(target)!="none")throw new InvalidOperationException("Сначала нажмите «Отменить патч». Удаление записи не должно оставлять управляемые ярлыки или команду CLI без возможности отката.");
+            if(TargetPatchState(target)!="none")throw new InvalidOperationException("Сначала нажмите «Вернуть запуск». Удаление записи не должно оставлять управляемые ярлыки или команду CLI без возможности отката.");
             int position=ConfigManager.Instance.CustomTargets.IndexOf(target);
             bool wasChecked=ConfigManager.Instance.CheckedIds.Remove(target.Id);
             ConfigManager.Instance.CustomTargets.Remove(target);

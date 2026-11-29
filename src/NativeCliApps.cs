@@ -158,7 +158,7 @@ namespace DevProxyApp {
    if(!Path.GetFileName(folder).Equals("bin",StringComparison.OrdinalIgnoreCase)||!File.Exists(Path.Combine(Path.GetDirectoryName(folder),"state.dat")))return false;
    var store=new NativeCliApps(Path.GetDirectoryName(folder),new WindowsCliPathEnvironment());
    var app=store.Load().Apps.Find(x=>Same(x.Shim,current));
-   if(app==null)throw new InvalidOperationException("Для этого CLI-запускателя нет сохранённой настройки. Повторите «Пропатчить» в Dagami.");
+   if(app==null)throw new InvalidOperationException("Для этого CLI-запускателя нет сохранённой настройки. Повторите «Настроить запуск» в Dagami.");
    Program.ConfigureConsoleEncoding();
    if(Hash(File.ReadAllBytes(current))!=app.Hash)throw new InvalidOperationException("CLI-запускатель не соответствует сохранённой настройке.");
    var config=ConfigManager.Instance;
@@ -196,13 +196,16 @@ namespace DevProxyApp {
    return start;
   }
   public static int Run(string executable,string[] args,string upstream,string dnsHost){
+   return Run(executable,args,upstream,dnsHost,Environment.CurrentDirectory);
+  }
+  internal static int Run(string executable,string[] args,string upstream,string dnsHost,string workingDirectory){
    if(string.IsNullOrWhiteSpace(upstream)&&!string.IsNullOrWhiteSpace(dnsHost))upstream="direct";
-   if(!MainForm.HasConfiguredConnection(upstream,false))throw new ArgumentException("Сначала привяжите устройство или выберите другой маршрут в Dagami.");
+   if(!ApplicationRuntime.HasConfiguredConnection(upstream,false))throw new ArgumentException("Сначала привяжите устройство или выберите другой маршрут в Dagami.");
    if(AntigravityIntegration.Supports(executable) && ConfigManager.Instance.PrepareAntigravityClient)
     Console.Error.WriteLine(AntigravityIntegration.PrepareClient(executable).Message);
    using(var activity=NativeUpdates.AcquireActivity(true))using(var bridge=new LocalProxyBridge()){
     if(!bridge.Start(0,upstream,dnsHost))throw new IOException("Не удалось запустить локальный мост CLI.");
-    using(var job=new JobObjectManager())using(var child=Process.Start(CreateStart(executable,args,"http://127.0.0.1:"+bridge.BoundPort,Environment.CurrentDirectory))){
+    using(var job=new JobObjectManager())using(var child=Process.Start(CreateStart(executable,args,"http://127.0.0.1:"+bridge.BoundPort,workingDirectory))){
      if(child==null)throw new IOException("Процесс CLI не создан.");
      if(!job.AssignProcess(child.Handle))Logger.Log("[CLI] Job Object unavailable; descendant cleanup is not guaranteed.");
      ConsoleCancelEventHandler cancel=(s,e)=>{e.Cancel=true;};Console.CancelKeyPress+=cancel;

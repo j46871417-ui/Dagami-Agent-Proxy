@@ -5,11 +5,13 @@
 
 | Система | Пакет | Запуск |
 | --- | --- | --- |
-| Linux x64 или ARM64 | `Dagami-Portable-linux-amd64.zip` или `Dagami-Portable-linux-arm64.zip` | Распакуйте и запустите `./DagamiAgentProxy`. Для окна нужен GTK 3, для сохранения реквизитов нужен Secret Service и `secret-tool`. |
-| macOS 13+, Apple Silicon | `Dagami-Portable-darwin-arm64.zip` | Распакуйте и откройте `Dagami Agent Proxy.app`. |
-| macOS 13+, Intel | `Dagami-Portable-darwin-amd64.zip` | Распакуйте и откройте `Dagami Agent Proxy.app`. |
+| Linux x64 или ARM64 | `Dagami-Agent-Proxy-v0.8.2-linux-amd64-gui.zip` или `Dagami-Agent-Proxy-v0.8.2-linux-arm64-gui.zip` | Распакуйте и запустите `./DagamiAgentProxy`. Для окна нужен GTK 3, для сохранения реквизитов нужен Secret Service и `secret-tool`. |
+| macOS 13+, Apple Silicon | `Dagami-Agent-Proxy-v0.8.2-darwin-arm64-gui.zip` | Распакуйте и откройте `Dagami Agent Proxy.app`. |
+| macOS 13+, Intel | `Dagami-Agent-Proxy-v0.8.2-darwin-amd64-gui.zip` | Распакуйте и откройте `Dagami Agent Proxy.app`. |
 
 Сборки macOS не имеют Developer ID и нотарификации. Пароли и ключ устройства хранятся в Keychain или Secret Service. Формат настроек Go-клиента сохранён. Профили отдельного Python/Swift-форка добавляются вручную.
+
+В GUI выбор приложения сохраняется при обновлении списка. Наведите указатель на строку, чтобы увидеть путь. На macOS кнопка запуска консольного приложения открывает Terminal. Оба варианта интерфейса используют общий профиль и отметку о принятии условий.
 
 ## Запуск IDE
 

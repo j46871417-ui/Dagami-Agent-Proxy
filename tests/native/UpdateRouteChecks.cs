@@ -11,6 +11,11 @@ class UpdateRouteChecks {
  static void Assert(bool value,string message){checks++;if(!value)throw new Exception(message);}
  static void Main(){try{
   var assembly=typeof(ManagedAccess).Assembly;
+  var owned=assembly.GetType("DevProxyApp.WindowsSelectiveProxy").GetMethod("IsOwned",BindingFlags.Static|BindingFlags.NonPublic);
+  Func<string,string,string,bool> matches=(current,previous,pending)=>(bool)owned.Invoke(null,new object[]{current,previous,pending});
+  Assert(!matches("fixture",null,null),"Foreign PAC claimed without ownership record");
+  Assert(matches("old","old","new")&&matches("new","old","new"),"Interrupted PAC switch lost ownership");
+  Assert(!matches("external","old","new")&&!matches("",null,""),"External or empty PAC marked as owned");
   var coordinator=assembly.GetType("DevProxyApp.AutomaticSystemRoute").GetMethod("Apply",BindingFlags.Static|BindingFlags.NonPublic);
   var steps=new List<string>();
   Func<Task<bool>> dns=()=>{steps.Add("dns");return Task.FromResult(true);};
@@ -36,9 +41,14 @@ class UpdateRouteChecks {
   Assert(config.EffectiveProxy==ManagedAccess.PaidProfile&&config.SelectedProxyMode=="paid","Paid mode collapsed to the ordinary keyed route");
   var chooser=assembly.GetType("DevProxyApp.AutomaticAiRoute");
   var candidates=(System.Collections.IList)chooser.GetMethod("Candidates",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{"Codex",null,false,null,null,true});
-  Assert(candidates.Count==0,"Keyed private pool was offered without an active key");
-  foreach(string oldVersion in new[]{"v0.8.0-beta","v0.7.4-beta","v0.7.0-beta"})
-   Assert(UpdateVersion.Parse("v0.8.1-beta").CompareTo(UpdateVersion.Parse(oldVersion))>0,"Previous release cannot recognise the new version");
+  Assert(candidates.Count>0,"DNS options were unavailable without a key");
+  var proxyField=assembly.GetType("DevProxyApp.AiRoute").GetField("Proxy",BindingFlags.Instance|BindingFlags.NonPublic);
+  foreach(object candidate in candidates)
+   Assert(!ManagedAccess.IsProfile((string)proxyField.GetValue(candidate)),"Keyed private pool was offered without consent");
+  var available=typeof(MainForm).GetMethod("HasConfiguredConnection",BindingFlags.Static|BindingFlags.NonPublic);
+  Assert((bool)available.Invoke(null,new object[]{null,false,false}),"System route is locked behind proxy or DNS setup");
+  foreach(string oldVersion in new[]{"v0.8.2-beta","v0.8.1-beta","v0.8.0-beta","v0.7.4-beta","v0.7.0-beta"})
+   Assert(UpdateVersion.Parse(assembly.GetName().Version.ToString(3)).CompareTo(UpdateVersion.Parse(oldVersion))>0,"Previous release cannot recognise the new version");
   var device=(ManagedAccess)Activator.CreateInstance(typeof(ManagedAccess),BindingFlags.Instance|BindingFlags.NonPublic,null,new object[]{new Uri(ManagedAccess.Bootstrap),Convert.FromBase64String(ManagedAccess.CreateKey())},null);
   typeof(ManagedAccess).GetProperty("PaidPool").GetSetMethod(true).Invoke(device,new object[]{true});
   string request=device.ConnectRequest("api.openai.com:443");

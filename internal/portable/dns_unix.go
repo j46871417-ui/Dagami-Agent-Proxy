@@ -29,9 +29,19 @@ func dnsCommand(parent context.Context, command string, args ...string) (string,
 }
 func dnsStatus(ctx context.Context) (any, error) {
 	if runtime.GOOS == "darwin" {
-		return dnsCommand(ctx, "/usr/sbin/networksetup", "-listallnetworkservices")
+		return dnsCommand(ctx, "/usr/sbin/scutil", "--dns")
 	}
-	return dnsCommand(ctx, "/usr/bin/resolvectl", "status")
+	if text, err := dnsCommand(ctx, "/usr/bin/resolvectl", "status"); err == nil {
+		return text, nil
+	}
+	data, err := os.ReadFile("/etc/resolv.conf")
+	if err != nil {
+		return nil, errors.New("не удалось прочитать DNS через resolvectl или /etc/resolv.conf")
+	}
+	if len(data) > 32768 {
+		return nil, errors.New("слишком большой файл /etc/resolv.conf")
+	}
+	return "/etc/resolv.conf:\n" + string(data), nil
 }
 func currentDNS(ctx context.Context, iface string) ([]string, error) {
 	var text string

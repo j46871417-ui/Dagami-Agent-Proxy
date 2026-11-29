@@ -1,8 +1,11 @@
 ﻿using System;
 using System.Collections.Generic;
+#if !DAGAMI_CLI
 using System.Drawing;
 using System.Drawing.Drawing2D;
+#endif
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -10,8 +13,11 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+#if !DAGAMI_CLI
 using System.Windows.Forms;
+#endif
 
 namespace DevProxyApp
 {
@@ -129,7 +135,7 @@ namespace DevProxyApp
         {
             var list = new List<BenchProfile>();
             var groups=new Dictionary<string,List<DnsEndpoint>>();
-            foreach(var endpoint in DnsProviders.AllBuiltInEndpoints()) {
+            foreach(var endpoint in DnsProviders.BuiltInEndpoints()) {
                 string id=endpoint.Provider;
                 if(!groups.ContainsKey(id))groups[id]=new List<DnsEndpoint>();
                 groups[id].Add(endpoint);
@@ -139,12 +145,27 @@ namespace DevProxyApp
                 string template=first.Protocol=="HTTPS" ? "https://"+first.Host+(first.Port==443?"":":"+first.Port)+first.Path :
                     (first.Protocol=="TLS"?"tls":first.Protocol.ToLowerInvariant())+"://"+first.Host+":"+first.Port;
                 var addresses=new List<string>();foreach(var endpoint in group.Value)if(!addresses.Contains(endpoint.Address))addresses.Add(endpoint.Address);
-                list.Add(new BenchProfile{Id=group.Key,Name=DnsProviders.ProviderName(group.Key),Slot="P"+(list.Count+1),Template=template,Host=first.Host,Servers=addresses.ToArray(),Endpoints=group.Value.ToArray(),Note="Общий обновляемый каталог Dagami"});
+                list.Add(new BenchProfile{Id=group.Key,Name=DnsProviders.ProviderName(group.Key),Slot="P"+(list.Count+1),Template=template,Host=first.Host,Servers=addresses.ToArray(),Endpoints=group.Value.ToArray()});
+            }
+            var catalogue = DnsCatalogue.PublishedOptions();
+            foreach(var provider in catalogue) {
+                var uri = new Uri(provider.Url);
+                list.Add(new BenchProfile {
+                    Id = "catalogue/" + provider.Id,
+                    Name = provider.Name,
+                    Slot = "P" + (list.Count + 1),
+                    Template = provider.Url,
+                    Host = uri.IdnHost,
+                    Servers = provider.Addresses,
+                    Endpoints = provider.Endpoints(),
+                    Note = uri.Scheme == "tls" ? "Каталог · DoT" : "Каталог · DoH"
+                });
             }
             string current=ConfigManager.Instance==null?"":ConfigManager.Instance.DnsHost;
             if(!string.IsNullOrEmpty(current)&&DnsProviders.MatchBuiltInProvider(current)==null) {
                 Uri parsed;string host=Uri.TryCreate(current,UriKind.Absolute,out parsed)?parsed.Host:current;
-                list.Add(new BenchProfile{Id="custom",Name="Свой DNS",Slot="C1",Template=current,Host=host,IsCustom=true});
+                if(parsed==null||!Array.Exists(catalogue,provider=>provider.Url==parsed.AbsoluteUri))
+                    list.Add(new BenchProfile{Id="custom",Name="Свой DNS",Slot="C1",Template=current,Host=host,IsCustom=true});
             }
             return list;
         }
@@ -535,12 +556,16 @@ namespace DevProxyApp
         }
     }
 
+#if !DAGAMI_CLI
     public sealed class BenchRow
     {
         public string Id { get; set; }
         public string Name { get; set; }
         public string Slot { get; set; }
         public string Note { get; set; }
+        internal BenchProfile Profile { get; set; }
+        internal bool CanMeasure { get { return Profile == null || Profile.IsCustom || Profile.Servers.Length > 0; } }
+        internal string PendingText { get { return !CanMeasure ? "Нет проверенных адресов" : Running ? "Измеряю…" : "Не измерен"; } }
         public BenchProfileResult Result { get; set; }
         public bool Running { get; set; }
         public bool Selected { get; set; }
@@ -548,7 +573,13 @@ namespace DevProxyApp
 
     public sealed class BenchTable : Control
     {
-        public readonly List<BenchRow> Rows = new List<BenchRow>();
+        private readonly List<BenchRow> rows = new List<BenchRow>();
+        private readonly VScrollBar scrollBar = new VScrollBar { AccessibleName = "Прокрутка DNS-профилей", TabStop = false };
+        private int HeaderHeight { get { return ScaleDpi(32); } }
+        private int RowHeight { get { return ScaleDpi(44); } }
+        private int VisibleRowCount { get { return Math.Max(1, (ClientSize.Height - HeaderHeight) / RowHeight); } }
+        private int FirstVisible { get { return scrollBar.Value; } }
+        private int TableWidth { get { return ClientSize.Width - (rows.Count > VisibleRowCount ? scrollBar.Width : 0); } }
         public float Progress = -1f;
 
         private int sortColumn = -1;
@@ -568,26 +599,105 @@ namespace DevProxyApp
             AccessibleRole = AccessibleRole.Table;
             AccessibleName = "Таблица замера DNS-профилей";
             TabStop=true;
+            scrollBar.ValueChanged += (sender, e) => { hoveredRow = -1; Invalidate(); };
+            Controls.Add(scrollBar);
+            UpdateScrollBar();
         }
 
-        protected override bool IsInputKey(Keys key){return key==Keys.Up||key==Keys.Down||base.IsInputKey(key);}
-        protected override void OnKeyDown(KeyEventArgs e){
-            var rows=DisplayRows;
-            if(rows.Length>0&&(e.KeyCode==Keys.Up||e.KeyCode==Keys.Down||e.KeyCode==Keys.Enter)){
-                if(e.KeyCode==Keys.Up)focusedRow=Math.Max(0,focusedRow-1);
-                if(e.KeyCode==Keys.Down)focusedRow=Math.Min(rows.Length-1,focusedRow+1);
-                if(RowClicked!=null)RowClicked(rows[focusedRow]);
-                AccessibleDescription=rows[focusedRow].Name+": "+(rows[focusedRow].Result==null?"не измерен":rows[focusedRow].Result.Verdict);
-                Invalidate();e.Handled=true;
+        private int ScaleDpi(int pixels)
+        {
+            return (pixels * DeviceDpi + 48) / 96;
+        }
+
+        internal void SetRows(IEnumerable<BenchRow> newRows)
+        {
+            rows.Clear();
+            rows.AddRange(newRows);
+            focusedRow = Math.Max(0, Math.Min(focusedRow, rows.Count - 1));
+            UpdateScrollBar();
+        }
+
+        private void UpdateScrollBar()
+        {
+            if (scrollBar == null || rows == null) return;
+            scrollBar.Bounds = new Rectangle(Math.Max(0, ClientSize.Width - SystemInformation.VerticalScrollBarWidth),
+                HeaderHeight, SystemInformation.VerticalScrollBarWidth, Math.Max(0, ClientSize.Height - HeaderHeight));
+            scrollBar.Maximum = Math.Max(0, rows.Count - 1);
+            scrollBar.LargeChange = VisibleRowCount;
+            ScrollTo(FirstVisible);
+            scrollBar.Visible = rows.Count > VisibleRowCount;
+            hoveredRow = -1;
+            Invalidate();
+        }
+
+        private void ScrollTo(int index)
+        {
+            scrollBar.Value = Math.Max(0, Math.Min(index, rows.Count - VisibleRowCount));
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            UpdateScrollBar();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            int lines = SystemInformation.MouseWheelScrollLines;
+            if (lines < 0) lines = VisibleRowCount;
+            if (lines != 0 && rows.Count > VisibleRowCount) {
+                ScrollTo(FirstVisible - e.Delta * lines / SystemInformation.MouseWheelScrollDelta);
+                var handled = e as HandledMouseEventArgs;
+                if (handled != null) handled.Handled = true;
+            }
+            base.OnMouseWheel(e);
+        }
+
+        private static bool IsNavigationKey(Keys key)
+        {
+            return key == Keys.Up || key == Keys.Down || key == Keys.PageUp ||
+                key == Keys.PageDown || key == Keys.Home || key == Keys.End;
+        }
+
+        protected override bool IsInputKey(Keys key)
+        {
+            return IsNavigationKey(key) || key == Keys.Enter || base.IsInputKey(key);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (rows.Count > 0 && (IsNavigationKey(e.KeyCode) || e.KeyCode == Keys.Enter)) {
+                switch (e.KeyCode) {
+                    case Keys.Up: focusedRow--; break;
+                    case Keys.Down: focusedRow++; break;
+                    case Keys.PageUp: focusedRow -= VisibleRowCount; break;
+                    case Keys.PageDown: focusedRow += VisibleRowCount; break;
+                    case Keys.Home: focusedRow = 0; break;
+                    case Keys.End: focusedRow = rows.Count - 1; break;
+                }
+                focusedRow = Math.Max(0, Math.Min(focusedRow, rows.Count - 1));
+                if (focusedRow < FirstVisible) ScrollTo(focusedRow);
+                else if (focusedRow >= FirstVisible + VisibleRowCount) ScrollTo(focusedRow - VisibleRowCount + 1);
+                SelectRow(focusedRow);
+                e.Handled = true;
             }
             base.OnKeyDown(e);
+        }
+
+        private void SelectRow(int index)
+        {
+            focusedRow = index;
+            var row = DisplayRows[index];
+            AccessibleDescription = row.Name + ": " + (row.Result == null ? row.PendingText : GetVerdictText(row.Result.Verdict));
+            if (RowClicked != null) RowClicked(row);
+            Invalidate();
         }
 
         public BenchRow[] DisplayRows
         {
             get
             {
-                var copy = new List<BenchRow>(Rows);
+                var copy = new List<BenchRow>(rows);
                 if (sortColumn < 0) return copy.ToArray();
 
                 copy.Sort((a, b) => {
@@ -629,15 +739,7 @@ namespace DevProxyApp
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            int headerHeight = 32;
-            int rowHeight = 44;
-            int newHover = -1;
-            if (e.Y >= headerHeight)
-            {
-                int r = (e.Y - headerHeight) / rowHeight;
-                var list = DisplayRows;
-                if (r >= 0 && r < list.Length) newHover = r;
-            }
+            int newHover = HitRow(e.Y);
             if (newHover != hoveredRow)
             {
                 hoveredRow = newHover;
@@ -658,18 +760,22 @@ namespace DevProxyApp
         protected override void OnMouseClick(MouseEventArgs e)
         {
             base.OnMouseClick(e);
-            int headerHeight = 32;
-            if (e.Y < headerHeight)
+            if (e.Button != MouseButtons.Left) return;
+            Focus();
+            if (e.Y < HeaderHeight)
             {
                 int[] colX = GetColumnOffsets();
                 for (int i = 0; i < colX.Length; i++)
                 {
                     int x1 = colX[i];
-                    int x2 = (i < colX.Length - 1) ? colX[i + 1] : Width;
+                    int x2 = (i < colX.Length - 1) ? colX[i + 1] : TableWidth;
                     if (e.X >= x1 && e.X < x2)
                     {
                         if (sortColumn == i) sortDescending = !sortDescending;
                         else { sortColumn = i; sortDescending = false; }
+                        var sorted = DisplayRows;
+                        focusedRow = Math.Max(0, Array.FindIndex(sorted, row => row.Selected));
+                        ScrollTo(0);
                         Invalidate();
                         return;
                     }
@@ -677,27 +783,28 @@ namespace DevProxyApp
             }
             else
             {
-                int rowHeight = 44;
-                int r = (e.Y - headerHeight) / rowHeight;
-                var list = DisplayRows;
-                if (r >= 0 && r < list.Length)
-                {
-                    focusedRow = r;
-                    if (RowClicked != null) RowClicked(list[r]);
-                    Invalidate();
-                }
+                int index = HitRow(e.Y);
+                if (index >= 0) SelectRow(index);
             }
+        }
+
+        private int HitRow(int y)
+        {
+            if (y < HeaderHeight) return -1;
+            int offset = (y - HeaderHeight) / RowHeight;
+            int index = FirstVisible + offset;
+            return offset < VisibleRowCount && index < rows.Count ? index : -1;
         }
 
         private int[] GetColumnOffsets()
         {
-            int w = Width;
+            int w = TableWidth;
             return new int[] {
-                12,                   // # (Rank)
-                56,                   // Профиль
-                Math.Max(180, w - 240), // Доступность
-                Math.Max(260, w - 150), // Задержка
-                Math.Max(320, w - 75)   // TLS
+                ScaleDpi(12),
+                ScaleDpi(56),
+                Math.Max(ScaleDpi(150), w - ScaleDpi(300)),
+                Math.Max(ScaleDpi(260), w - ScaleDpi(190)),
+                Math.Max(ScaleDpi(380), w - ScaleDpi(70))
             };
         }
 
@@ -712,17 +819,18 @@ namespace DevProxyApp
                 g.FillRectangle(bgBrush, ClientRectangle);
             }
 
-            int headerHeight = 32;
+            int headerHeight = HeaderHeight;
+            int width = TableWidth;
             int[] colX = GetColumnOffsets();
             string[] headers = new[] { "#", "Профиль", "Доступность", "Задержка", "TLS" };
 
             using (var headerBg = new SolidBrush(FluentTheme.Sidebar))
             {
-                g.FillRectangle(headerBg, 0, 0, Width, headerHeight);
+                g.FillRectangle(headerBg, 0, 0, width, headerHeight);
             }
             using (var linePen = new Pen(FluentTheme.Border))
             {
-                g.DrawLine(linePen, 0, headerHeight - 1, Width, headerHeight - 1);
+                g.DrawLine(linePen, 0, headerHeight - 1, width, headerHeight - 1);
             }
 
             using (var headerFont = new Font("Segoe UI", 8.5f, FontStyle.Bold))
@@ -733,7 +841,7 @@ namespace DevProxyApp
                     string text = headers[i];
                     if (sortColumn == i) text += sortDescending ? " ▾" : " ▴";
                     int x = colX[i];
-                    int w = (i < colX.Length - 1 ? colX[i + 1] : Width) - x;
+                    int w = (i < colX.Length - 1 ? colX[i + 1] : width) - x;
                     var rect = new Rectangle(x, 0, w, headerHeight);
                     TextRenderer.DrawText(g, text, headerFont, rect, FluentTheme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
                 }
@@ -744,26 +852,27 @@ namespace DevProxyApp
                 int barH = 3;
                 using (var track = new SolidBrush(Color.FromArgb(60, FluentTheme.Primary)))
                 {
-                    g.FillRectangle(track, 0, headerHeight - barH, Width, barH);
+                    g.FillRectangle(track, 0, headerHeight - barH, width, barH);
                 }
                 using (var fill = new SolidBrush(FluentTheme.Primary))
                 {
-                    g.FillRectangle(fill, 0, headerHeight - barH, (int)(Width * Progress), barH);
+                    g.FillRectangle(fill, 0, headerHeight - barH, (int)(width * Progress), barH);
                 }
             }
 
             var rows = DisplayRows;
-            int rowHeight = 44;
+            int rowHeight = RowHeight;
             int y = headerHeight;
 
             using (var nameFont = new Font("Segoe UI", 9.5f, FontStyle.Regular))
             using (var boldFont = new Font("Segoe UI", 9f, FontStyle.Bold))
             using (var smallFont = new Font("Segoe UI", 8f))
             {
-                for (int i = 0; i < rows.Length; i++)
+                int end = Math.Min(rows.Length, FirstVisible + VisibleRowCount);
+                for (int i = FirstVisible; i < end; i++)
                 {
                     var r = rows[i];
-                    var rowRect = new Rectangle(0, y, Width, rowHeight);
+                    var rowRect = new Rectangle(0, y, width, rowHeight);
 
                     bool isBest = r.Result != null && r.Result.Best;
                     if (isBest)
@@ -774,7 +883,7 @@ namespace DevProxyApp
                         }
                         using (var bestPen = new Pen(Color.FromArgb(46, 175, 125), 1.5f))
                         {
-                            g.DrawRectangle(bestPen, 1, y, Width - 2, rowHeight - 1);
+                            g.DrawRectangle(bestPen, 1, y, width - 2, rowHeight - 1);
                         }
                     }
                     else if (r.Selected)
@@ -785,7 +894,7 @@ namespace DevProxyApp
                         }
                         using (var selPen = new Pen(FluentTheme.Primary, 1.2f))
                         {
-                            g.DrawRectangle(selPen, 1, y, Width - 2, rowHeight - 1);
+                            g.DrawRectangle(selPen, 1, y, width - 2, rowHeight - 1);
                         }
                     }
                     else if (i == hoveredRow)
@@ -798,7 +907,7 @@ namespace DevProxyApp
 
                     using (var borderPen = new Pen(FluentTheme.Border))
                     {
-                        g.DrawLine(borderPen, 0, y + rowHeight - 1, Width, y + rowHeight - 1);
+                        g.DrawLine(borderPen, 0, y + rowHeight - 1, width, y + rowHeight - 1);
                     }
 
                     // Rank badge
@@ -813,12 +922,12 @@ namespace DevProxyApp
                     string displayName = r.Name;
                     if (isBest) displayName += " ★ Лучший";
                     else if (r.Selected) displayName += " (выбран в таблице)";
-                    TextRenderer.DrawText(g, displayName, boldFont, new Rectangle(nameX, y + 4, nameW, 18), isBest ? Color.FromArgb(46, 175, 125) : FluentTheme.Text, TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                    TextRenderer.DrawText(g, displayName, boldFont, new Rectangle(nameX, y + ScaleDpi(4), nameW, ScaleDpi(18)), isBest ? Color.FromArgb(46, 175, 125) : FluentTheme.Text, TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
 
-                    string verdict = r.Result != null ? GetVerdictText(r.Result.Verdict) : (r.Running ? "Измеряю…" : "Не измерен");
+                    string verdict = r.Result != null ? GetVerdictText(r.Result.Verdict) : r.PendingText;
                     Color vColor = r.Result != null ? GetVerdictColor(r.Result.Verdict) : (r.Running ? FluentTheme.Primary : FluentTheme.Muted);
-                    string slotInfo = (!string.IsNullOrEmpty(r.Slot) ? r.Slot + " · " : "") + verdict;
-                    TextRenderer.DrawText(g, slotInfo, smallFont, new Rectangle(nameX, y + 24, nameW, 16), vColor, TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                    string slotInfo = (r.Note ?? r.Slot) + " · " + verdict;
+                    TextRenderer.DrawText(g, slotInfo, smallFont, new Rectangle(nameX, y + ScaleDpi(24), nameW, ScaleDpi(16)), vColor, TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
 
                     // Availability
                     int availX = colX[2];
@@ -827,9 +936,9 @@ namespace DevProxyApp
                     {
                         int pct = (int)Math.Round(r.Result.Availability * 100);
                         string availText = pct + "%";
-                        TextRenderer.DrawText(g, availText, nameFont, new Rectangle(availX, y + 6, availW, 16), FluentTheme.Text, TextFormatFlags.Left);
+                        TextRenderer.DrawText(g, availText, nameFont, new Rectangle(availX, y + ScaleDpi(6), availW, ScaleDpi(16)), FluentTheme.Text, TextFormatFlags.Left);
 
-                        int barY = y + 26;
+                        int barY = y + ScaleDpi(26);
                         int barTotalW = Math.Min(60, availW);
                         int barFillW = (int)(barTotalW * r.Result.Availability);
                         using (var track = new SolidBrush(Color.FromArgb(40, FluentTheme.Muted)))
@@ -852,11 +961,11 @@ namespace DevProxyApp
                     if (r.Result != null && r.Result.MedianMs >= 0)
                     {
                         string latText = r.Result.MedianMs + " мс";
-                        TextRenderer.DrawText(g, latText, boldFont, new Rectangle(latX, y + 5, latW, 18), FluentTheme.Text, TextFormatFlags.Left);
+                        TextRenderer.DrawText(g, latText, boldFont, new Rectangle(latX, y + ScaleDpi(5), latW, ScaleDpi(18)), FluentTheme.Text, TextFormatFlags.Left);
                         if (r.Result.P95Ms >= 0)
                         {
                             string p95 = "p95: " + r.Result.P95Ms + " мс";
-                            TextRenderer.DrawText(g, p95, smallFont, new Rectangle(latX, y + 24, latW, 16), FluentTheme.Muted, TextFormatFlags.Left);
+                            TextRenderer.DrawText(g, p95, smallFont, new Rectangle(latX, y + ScaleDpi(24), latW, ScaleDpi(16)), FluentTheme.Muted, TextFormatFlags.Left);
                         }
                     }
                     else
@@ -866,7 +975,7 @@ namespace DevProxyApp
 
                     // TLS Handshake
                     int tlsX = colX[4];
-                    int tlsW = Width - tlsX - 10;
+                    int tlsW = width - tlsX - 10;
                     if (r.Result != null && r.Result.TlsMs >= 0)
                     {
                         string tlsText = r.Result.TlsMs + " мс";
@@ -908,21 +1017,25 @@ namespace DevProxyApp
     {
         private BenchTable _benchTable;
         private Label _benchStatusLabel;
+        private Label _benchCatalogueStatus;
         private FluentButton _benchRunButton;
         private FluentButton _benchBestButton;
+        private FluentButton _benchRefreshButton;
         private CancellationTokenSource _benchCts;
         private bool _benchRunning;
+        private bool _benchRefreshing;
+        private bool _benchHasFreshRun;
         private BenchRun _lastBenchRun;
         private List<BenchRow> _benchRows = new List<BenchRow>();
         private DateTime _benchCooldownUntil = DateTime.MinValue;
 
         internal Panel BuildBenchPage()
         {
-            var host = new FluentPageHost { Dock = DockStyle.Fill, AutoScroll = true, BackColor = FluentTheme.Background };
-            var page = new FluentLayout { Dock = DockStyle.Top, Height = 550, ColumnCount = 1, RowCount = 2, Padding = new Padding(4, 4, 8, 4) };
+            var host = new FluentPageHost { Dock = DockStyle.Fill, BackColor = FluentTheme.Background };
+            var page = new FluentLayout { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(4, 4, 8, 4) };
             page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            page.RowStyles.Add(new RowStyle(SizeType.Absolute, 380));
-            page.RowStyles.Add(new RowStyle(SizeType.Absolute, 130));
+            page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            page.RowStyles.Add(new RowStyle(SizeType.Absolute, 137));
 
             var tableCard = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(8), Margin = new Padding(0, 0, 0, 8) };
             var tableLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
@@ -930,7 +1043,7 @@ namespace DevProxyApp
             tableLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             tableLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-            var tableTitle = FluentLabel("Замер DoH/DNS профилей", 15, true);
+            var tableTitle = FluentLabel("Профили DNS", 15, true);
             tableLayout.Controls.Add(tableTitle, 0, 0);
 
             _benchTable = new BenchTable { Dock = DockStyle.Fill, Name = "BenchTableControl" };
@@ -940,10 +1053,20 @@ namespace DevProxyApp
             page.Controls.Add(tableCard, 0, 0);
 
             var actionCard = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(12, 10, 12, 10), Margin = new Padding(0, 0, 0, 8) };
-            var actionRows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
+            var actionRows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty };
             actionRows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            actionRows.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
             actionRows.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             actionRows.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+
+            _benchCatalogueStatus = new Label {
+                Name = "BenchCatalogueStatus",
+                Dock = DockStyle.Fill,
+                ForeColor = FluentTheme.Muted,
+                Font = new Font("Segoe UI", 9f),
+                Text = DnsCatalogue.Status
+            };
+            actionRows.Controls.Add(_benchCatalogueStatus, 0, 0);
 
             _benchStatusLabel = new Label {
                 Name = "BenchStatusLabel",
@@ -952,14 +1075,14 @@ namespace DevProxyApp
                 Font = new Font("Segoe UI", 9f),
                 Text = "Проверяет ответы DNS и доступ к API. Настройки сети не меняет."
             };
-            actionRows.Controls.Add(_benchStatusLabel, 0, 0);
+            actionRows.Controls.Add(_benchStatusLabel, 0, 1);
 
             var buttonFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
             _benchRunButton = new FluentButton {
                 Name = "BenchRunButton",
                 Text = "Измерить",
                 Primary = true,
-                Width = 140,
+                Width = 116,
                 Height = 38
             };
             _benchRunButton.Click += (s, e) => ToggleBenchmark();
@@ -969,7 +1092,7 @@ namespace DevProxyApp
                 Name = "BenchBestButton",
                 Text = "Выбрать лучший",
                 Enabled = false,
-                Width = 160,
+                Width = 146,
                 Height = 38,
                 Margin = new Padding(8, 0, 0, 0)
             };
@@ -986,41 +1109,114 @@ namespace DevProxyApp
             toDnsBtn.Click += (s, e) => ShowFluentPage(2);
             buttonFlow.Controls.Add(toDnsBtn);
 
-            actionRows.Controls.Add(buttonFlow, 0, 1);
+            _benchRefreshButton = new FluentButton {
+                Name = "BenchRefreshButton",
+                Text = "Обновить каталог",
+                Width = 154,
+                Height = 38,
+                Margin = new Padding(8, 0, 0, 0)
+            };
+            _benchRefreshButton.Click += async (s, e) => await RefreshBenchCatalogue(true);
+            buttonFlow.Controls.Add(_benchRefreshButton);
+
+            actionRows.Controls.Add(buttonFlow, 0, 2);
             actionCard.Controls.Add(actionRows);
             page.Controls.Add(actionCard, 0, 1);
 
             host.Controls.Add(page);
 
-            RebuildBenchRows();
             LoadBenchmarkHistory();
+            RebuildBenchRows(DnsBenchmarkEngine.GetDefaultProfiles());
+
+            Action catalogueRefreshed = () => {
+                if (!IsHandleCreated) return;
+                try {
+                    BeginInvoke(new Action(() => {
+                        if (!IsDisposed && !Disposing && _activeFluentPage == 5) UpdateBenchCatalogue();
+                    }));
+                } catch (InvalidOperationException) { }
+            };
+            DnsCatalogue.Refreshed += catalogueRefreshed;
+            host.Disposed += (s, e) => {
+                DnsCatalogue.Refreshed -= catalogueRefreshed;
+                if (_benchCts != null) _benchCts.Cancel();
+            };
 
             return host;
         }
 
-        private void RebuildBenchRows()
+        private async void OnBenchPageOpened()
         {
+            UpdateBenchCatalogue();
+            await RefreshBenchCatalogue(false);
+        }
+
+        private void UpdateBenchCatalogue()
+        {
+            _benchCatalogueStatus.Text = DnsCatalogue.Status;
+            if (_benchRunning) return;
+            bool hadWinner = CurrentBenchWinner() != null;
+            RebuildBenchRows(DnsBenchmarkEngine.GetDefaultProfiles());
+            if (_benchHasFreshRun && hadWinner && CurrentBenchWinner() == null) ShowBenchOutcome(_lastBenchRun);
+        }
+
+        private async Task RefreshBenchCatalogue(bool force)
+        {
+            if (_preview || _benchRunning || _benchRefreshing) return;
+            _benchRefreshing = true;
+            _benchRefreshButton.Enabled = false;
+            if (force) _benchCatalogueStatus.Text = "Обновляем каталог…";
+            Action refresh = force ? (Action)DnsProviders.RefreshSharedCatalogue : DnsProviders.EnsureSharedCatalogue;
+            await Task.Run(refresh);
+            _benchRefreshing = false;
+            if (IsDisposed || Disposing) return;
+            UpdateBenchCatalogue();
+            _benchRefreshButton.Enabled = !_benchRunning;
+        }
+
+        private void RebuildBenchRows(List<BenchProfile> profiles)
+        {
+            var selection = _benchRows.Find(row => row.Selected);
+            string selectedId = selection != null && profiles.Exists(profile => profile.Id == selection.Id) ? selection.Id : null;
             _benchRows.Clear();
-            var profiles = DnsBenchmarkEngine.GetDefaultProfiles();
             string curDns = ConfigManager.Instance != null ? (ConfigManager.Instance.DnsHost ?? "") : "";
             foreach (var p in profiles)
             {
-                bool selected = string.Equals(curDns, p.Host, StringComparison.OrdinalIgnoreCase) ||
-                                string.Equals(curDns, p.Template, StringComparison.OrdinalIgnoreCase);
+                bool selected = selectedId == null ? string.Equals(curDns, p.Host, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(curDns, p.Template, StringComparison.OrdinalIgnoreCase) : p.Id == selectedId;
                 _benchRows.Add(new BenchRow {
                     Id = p.Id,
                     Name = p.Name,
                     Slot = p.Slot,
                     Note = p.Note,
+                    Profile = p,
+                    Result = FindBenchResult(p),
                     Selected = selected
                 });
             }
-            if (_benchTable != null)
-            {
-                _benchTable.Rows.Clear();
-                _benchTable.Rows.AddRange(_benchRows);
-                _benchTable.Invalidate();
-            }
+            _benchTable.SetRows(_benchRows.OrderBy(row => row.Result != null && row.Result.Rank > 0 ? row.Result.Rank : int.MaxValue));
+            _benchBestButton.Enabled = _benchHasFreshRun && CurrentBenchWinner() != null;
+        }
+
+        private BenchProfileResult FindBenchResult(BenchProfile profile)
+        {
+            if (_lastBenchRun == null || _lastBenchRun.Results == null) return null;
+            var result = _lastBenchRun.Results.Find(item => item.Id == profile.Id);
+            if (result == null) return null;
+            if (!profile.Id.StartsWith("catalogue/", StringComparison.Ordinal))
+                return result.Template == profile.Template ? result : null;
+
+            Uri saved;
+            return profile.Servers.Length > 0 && result.Servers != null &&
+                Uri.TryCreate(result.Template, UriKind.Absolute, out saved) && saved.AbsoluteUri == profile.Template &&
+                new HashSet<string>(profile.Servers).SetEquals(result.Servers) ? result : null;
+        }
+
+        private BenchProfileResult CurrentBenchWinner()
+        {
+            if (_lastBenchRun == null || _lastBenchRun.Cancelled) return null;
+            var row = _benchRows.Find(item => item.Result != null && item.Result.Id == _lastBenchRun.Winner);
+            return row == null ? null : row.Result;
         }
 
         private void OnBenchRowClicked(BenchRow row)
@@ -1038,7 +1234,6 @@ namespace DevProxyApp
                 if (run != null && run.Results != null && run.Results.Count > 0)
                 {
                     _lastBenchRun = run;
-                    ApplyBenchRunResults(run);
                     DateTime dt;
                     string when = DateTime.TryParse(run.StartedUtc, out dt) ? dt.ToLocalTime().ToString("dd.MM HH:mm") : "?";
                     _benchStatusLabel.Text = "Прошлый замер от " + when + ". Сеть могла измениться — измерьте заново.";
@@ -1048,41 +1243,11 @@ namespace DevProxyApp
             catch { }
         }
 
-        private void ApplyBenchRunResults(BenchRun run)
+        private void ShowBenchOutcome(BenchRun run)
         {
-            foreach (var row in _benchRows)
-            {
-                row.Running = false;
-                BenchProfileResult found = null;
-                foreach (var res in run.Results)
-                {
-                    if (res.Id == row.Id) { found = res; break; }
-                }
-                row.Result = found;
-            }
-
-            _benchRows.Sort((a, b) => {
-                int ra = a.Result != null && a.Result.Rank > 0 ? a.Result.Rank : 999;
-                int rb = b.Result != null && b.Result.Rank > 0 ? b.Result.Rank : 999;
-                return ra.CompareTo(rb);
-            });
-
-            if (_benchTable != null)
-            {
-                _benchTable.Rows.Clear();
-                _benchTable.Rows.AddRange(_benchRows);
-                _benchTable.Invalidate();
-            }
-
-            BenchProfileResult best = null;
-            foreach (var r in run.Results)
-            {
-                if (r.Best) { best = r; break; }
-            }
-
+            var best = CurrentBenchWinner();
             if (run.Cancelled)
             {
-                _benchBestButton.Enabled=false;
                 _benchStatusLabel.Text = "Замер отменён пользователем. Показаны полученные результаты.";
             }
             else if (best != null)
@@ -1090,24 +1255,24 @@ namespace DevProxyApp
                 _benchStatusLabel.Text = "Лучший: " + best.Name + " (" + best.Slot + ") · " +
                     best.Score + " баллов · задержка " + (best.MedianMs >= 0 ? best.MedianMs + " мс" : "—") +
                     " · доступность " + (int)(best.Availability * 100) + "%.";
-                _benchBestButton.Enabled = true;
+            }
+            else if (!string.IsNullOrEmpty(run.Winner))
+            {
+                _benchStatusLabel.Text = "Профиль победителя изменился. Измерьте заново.";
             }
             else
             {
                 _benchStatusLabel.Text = "Подходящего профиля нет: ни один не прошёл проверку всех целевых доменов.";
-                _benchBestButton.Enabled = false;
             }
         }
 
-        private void ToggleBenchmark()
+        private async void ToggleBenchmark()
         {
+            if (_preview) return;
             if (_benchRunning)
             {
-                if (_benchCts != null)
-                {
-                    try { _benchCts.Cancel(); } catch { }
-                    _benchStatusLabel.Text = "Отменяю замер…";
-                }
+                _benchCts.Cancel();
+                _benchStatusLabel.Text = "Отменяю замер…";
                 return;
             }
 
@@ -1120,98 +1285,91 @@ namespace DevProxyApp
 
             _benchRunning = true;
             _benchRunButton.Text = "Отмена";
+            _benchRefreshButton.Enabled = false;
             _benchBestButton.Enabled = false;
-            if (_benchTable != null)
+            _benchCts = new CancellationTokenSource();
+            var token = _benchCts.Token;
+            BenchRun run = null;
+            try
             {
-                _benchTable.Progress = 0f;
+                _benchStatusLabel.Text = "Проверяем каталог перед замером…";
+                await Task.Run((Action)DnsProviders.EnsureSharedCatalogue);
+                if (IsDisposed || Disposing || token.IsCancellationRequested) return;
+
+                var profiles = DnsBenchmarkEngine.GetDefaultProfiles();
+                RebuildBenchRows(profiles);
+                _benchBestButton.Enabled = false;
+                var measurable = profiles.FindAll(profile => profile.IsCustom || profile.Servers.Length > 0);
                 foreach (var row in _benchRows)
                 {
                     row.Result = null;
-                    row.Running = true;
+                    row.Running = row.CanMeasure;
                 }
+                _benchTable.Progress = 0f;
                 _benchTable.Invalidate();
+                _benchStatusLabel.Text = "Идёт замер: 0 из " + measurable.Count + " профилей. «Отмена» остановит замер.";
+
+                IProgress<BenchProgress> reporter = new Progress<BenchProgress>(progress =>
+                {
+                    if (IsDisposed || Disposing || !_benchRunning || token.IsCancellationRequested) return;
+                    var row = _benchRows.Find(item => item.Id == progress.ProfileId);
+                    if (row != null)
+                    {
+                        row.Result = progress.Partial;
+                        row.Running = !progress.ProfileFinished;
+                    }
+                    if (progress.ProfileFinished)
+                    {
+                        _benchTable.Progress = (float)progress.Done / progress.Total;
+                        _benchStatusLabel.Text = "Идёт замер: " + progress.Done + " из " + progress.Total + " профилей…";
+                    }
+                    _benchTable.Invalidate();
+                });
+                run = await Task.Run(() => DnsBenchmarkEngine.RunBenchmark(measurable, reporter.Report, token));
             }
-
-            _benchCts = new CancellationTokenSource();
-            var ct = _benchCts.Token;
-
-            var profiles = DnsBenchmarkEngine.GetDefaultProfiles();
-            int total = profiles.Count;
-            _benchStatusLabel.Text = "Идёт замер: 0 из " + total + " профилей (DoH + TLS). «Отмена» остановит замер.";
-
-            ThreadPool.QueueUserWorkItem(state => {
-                BenchRun run = null;
-                try
+            catch (Exception error)
+            {
+                Logger.Log("[Benchmark] " + error.Message);
+            }
+            finally
+            {
+                _benchCts.Dispose();
+                _benchCts = null;
+                _benchRunning = false;
+                if (!IsDisposed && !Disposing)
                 {
-                    run = DnsBenchmarkEngine.RunBenchmark(profiles, progress => {
-                        try
-                        {
-                            BeginInvoke(new Action(() => {
-                                if (IsDisposed) return;
-                                foreach (var r in _benchRows)
-                                {
-                                    if (r.Id == progress.ProfileId)
-                                    {
-                                        r.Result = progress.Partial;
-                                        r.Running = !progress.ProfileFinished;
-                                        break;
-                                    }
-                                }
-                                if (progress.ProfileFinished && _benchTable != null)
-                                {
-                                    _benchTable.Progress = total > 0 ? (float)progress.Done / total : 0f;
-                                    _benchStatusLabel.Text = "Идёт замер: " + progress.Done + " из " + total + " профилей (DoH + TLS)…";
-                                }
-                                if (_benchTable != null) _benchTable.Invalidate();
-                            }));
-                        }
-                        catch { }
-                    }, ct);
+                    _benchRunButton.Text = "Измерить";
+                    _benchRefreshButton.Enabled = !_benchRefreshing;
+                    _benchTable.Progress = -1f;
+                    _benchCooldownUntil = DateTime.UtcNow.AddSeconds(3);
+                    if (run != null)
+                    {
+                        _lastBenchRun = run;
+                        _benchHasFreshRun = !run.Cancelled;
+                    }
+                    UpdateBenchCatalogue();
+                    if (run != null) ShowBenchOutcome(run);
+                    else _benchStatusLabel.Text = token.IsCancellationRequested ? "Замер отменён." : "Не удалось завершить замер.";
                 }
-                catch (Exception ex)
-                {
-                    Logger.Log("[Benchmark] " + ex.Message);
-                }
-
-                try
-                {
-                    BeginInvoke(new Action(() => {
-                        if (IsDisposed) return;
-                        _benchRunning = false;
-                        _benchRunButton.Text = "Измерить";
-                        if (_benchTable != null) _benchTable.Progress = -1f;
-                        _benchCooldownUntil = DateTime.UtcNow.AddSeconds(3);
-
-                        if (run != null)
-                        {
-                            _lastBenchRun = run;
-                            ApplyBenchRunResults(run);
-                        }
-                        else
-                        {
-                            _benchStatusLabel.Text = "Замер завершён или отменён.";
-                        }
-                    }));
-                }
-                catch { }
-            });
+            }
         }
 
         private void SelectBestProfile()
         {
-            if (_lastBenchRun == null || string.IsNullOrEmpty(_lastBenchRun.Winner)) return;
-            DateTime started;
-            if(_lastBenchRun.Cancelled||!DateTime.TryParse(_lastBenchRun.StartedUtc,out started)||DateTime.UtcNow-started.ToUniversalTime()>TimeSpan.FromMinutes(10)){_benchBestButton.Enabled=false;_benchStatusLabel.Text="Результат устарел или замер отменён. Измерьте заново.";return;}
-            string winnerId = _lastBenchRun.Winner;
-            BenchProfileResult winnerResult = null;
-            foreach (var r in _lastBenchRun.Results)
-            {
-                if (r.Id == winnerId) { winnerResult = r; break; }
-            }
+            var winnerResult = CurrentBenchWinner();
             if (winnerResult == null) return;
+            DateTime started;
+            if (!DateTime.TryParse(_lastBenchRun.StartedUtc, out started) ||
+                DateTime.UtcNow - started.ToUniversalTime() > TimeSpan.FromMinutes(10))
+            {
+                _benchHasFreshRun = false;
+                _benchBestButton.Enabled = false;
+                _benchStatusLabel.Text = "Результат устарел. Измерьте заново.";
+                return;
+            }
 
             int presetIdx = -1;
-            for (int i = 0; i < BuiltInDnsPresets.Length - 1; i++)
+            for (int i = 0; i < BuiltInDnsPresets.Length - 1 && !winnerResult.Id.StartsWith("catalogue/", StringComparison.Ordinal); i++)
             {
                 string presetSpec = BuiltInDnsPresets[i][1];
                 if (string.Equals(presetSpec, winnerResult.Template, StringComparison.OrdinalIgnoreCase) ||
@@ -1242,4 +1400,5 @@ namespace DevProxyApp
                 "Выбор лучшего DNS", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }
+#endif
 }

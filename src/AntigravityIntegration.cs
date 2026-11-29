@@ -567,6 +567,13 @@ namespace DevProxyApp
         public static readonly string[] DnsOnlyGoogleDependencies = new string[] { "aicode.googleapis.com", "cloudaicompanion.googleapis.com", "cloudresourcemanager.googleapis.com", "aiplatform.googleapis.com", "developerconnect.googleapis.com" };
         public static bool IsScoped(string host) { return host != null && (Array.Exists(Hosts, x => x.Equals(host, StringComparison.OrdinalIgnoreCase)) || Array.Exists(GoogleDependencies, x => x.Equals(host, StringComparison.OrdinalIgnoreCase))); }
         public static bool IsScoped(string host, bool includeDnsOnly) { if (includeDnsOnly && host != null && host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase)) return false; return IsScoped(host) || (includeDnsOnly && host != null && Array.Exists(DnsOnlyGoogleDependencies, x => x.Equals(host, StringComparison.OrdinalIgnoreCase))); }
+        static readonly HashSet<string> OtherAiHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "api.openai.com", "chatgpt.com", "auth.openai.com", "api.anthropic.com", "claude.ai",
+            "cursor.com", "api2.cursor.sh"
+        };
+        internal static bool IsApplicationScoped(string host, bool dnsOnly) {
+            return IsScoped(host,dnsOnly) || (host!=null && OtherAiHosts.Contains(host));
+        }
         internal DnsEndpoint[] PrioritizeEndpoints(DnsEndpoint[] pool) {
             var ready = new List<DnsEndpoint>(); var cooling = new List<DnsEndpoint>();
             lock (_sync) foreach (var endpoint in pool) {
@@ -681,7 +688,7 @@ namespace DevProxyApp
             source = null;
             // Route selection may exclude an OAuth host in DNS-only mode, but
             // resolution must accept every host admitted by either route mode.
-            if (!IsScoped(host) && !IsScoped(host, true)) throw new InvalidOperationException("DNS-маршрут ограничен явным списком Google/Antigravity.");
+            if (!IsScoped(host) && !IsApplicationScoped(host, true)) throw new InvalidOperationException("Домен отсутствует в списке маршрутизации Smart DNS.");
             lock (_sync) {
                 Tuple<DateTime, IPAddress, DnsEndpoint> cached;
                 if (_cache.TryGetValue(host, out cached) && cached.Item1 > DateTime.UtcNow)
@@ -919,8 +926,10 @@ namespace DevProxyApp
                 byte[] connect = Encoding.ASCII.GetBytes("CONNECT " + host + ":443 HTTP/1.1\r\nHost: " + host + ":443\r\n\r\n");
                 stream.Write(connect, 0, connect.Length);
                 string detail; string status = Header(stream,out detail,out location);
-                if (HttpStatus(status)!=200)
-                    throw new IOException("CONNECT "+host+": мост вернул HTTP " + HttpStatus(status) + "."+(detail.Length>0?detail:" DNS или upstream proxy не пропускает маршрут."));
+                int connectStatus=HttpStatus(status);
+                if (connectStatus!=200)
+                    throw new UpstreamConnectException(connectStatus,"CONNECT "+host+": мост вернул HTTP " + connectStatus + "."+
+                        (detail.Length>0?detail:" DNS или прокси не пропускает маршрут."));
                 using (var tls = TlsDiagnostics.Connect(stream, host, "target-service")) {
                     string requestHeaders=(body==null?"GET ":"POST ")+path+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n"+headers;
                     if(body!=null)requestHeaders+="Content-Type: "+contentType+"\r\nContent-Length: "+Encoding.ASCII.GetByteCount(body)+"\r\n";

@@ -31,13 +31,20 @@ namespace DevProxyApp {
 
  internal static class DnsCatalogue {
   internal const string Source="https://dagami.ru/dns-catalogue.json";
+  const string Mirror="https://ad.dagami.ru/dns-catalogue.json";
   const int MaxBytes=32768;
   static readonly object Sync=new object();
   static CatalogueProvider[] providers=new CatalogueProvider[0];
   static string cachePath, status="Каталог ещё не проверен.";
   static int refreshing;
+  static DateTime nextRefreshUtc;
+  static readonly ManualResetEventSlim RefreshComplete=new ManualResetEventSlim(true);
+  internal static event Action Refreshed;
 
   internal static string Status {get {lock(Sync)return Volatile.Read(ref refreshing)!=0?"Каталог обновляется…":status;}}
+  internal static CatalogueProvider[] PublishedOptions() {
+   lock(Sync)return (CatalogueProvider[])providers.Clone();
+  }
   internal static CatalogueProvider[] Options() {
    lock(Sync)return providers.Where(provider=>provider.Addresses.Length>0).ToArray();
   }
@@ -101,6 +108,7 @@ namespace DevProxyApp {
   internal static void Initialize(string path) {
    lock(Sync) {
     if(cachePath==path)return;
+    nextRefreshUtc=DateTime.MinValue;
     cachePath=path;
     providers=new CatalogueProvider[0];
     status="Каталог ещё не проверен.";
@@ -108,14 +116,41 @@ namespace DevProxyApp {
      var info=new FileInfo(path);
      if(!info.Exists||info.Length>MaxBytes)return;
      providers=Parse(File.ReadAllBytes(path)).Providers;
+     var written=info.LastWriteTimeUtc;
+     if(written<=DateTime.UtcNow)nextRefreshUtc=written.AddMinutes(10);
      status="Загружена последняя копия каталога.";
     }catch(Exception error) {Logger.Trace("[DNS shared catalogue] cache: "+error.GetType().Name);}
    }
   }
 
+  internal static string ServiceSpec(string spec) {
+   var selected=ForUrl(spec);
+   if(selected==null||selected.Length==0)return spec;
+   return new Uri(spec).AbsoluteUri+"#"+string.Join(",",selected.Select(ep=>ep.Address));
+  }
+
+  internal static bool SameServiceSpec(string requested,string installed) {
+   if(string.Equals(requested,installed,StringComparison.OrdinalIgnoreCase))return true;
+   if(installed==null||ForUrl(requested)==null)return false;
+   int separator=installed.IndexOf('#');
+   return separator>0&&string.Equals(new Uri(requested).AbsoluteUri,installed.Substring(0,separator),StringComparison.OrdinalIgnoreCase);
+  }
+
+  internal static void RefreshIfStale(Func<DnsEndpoint,bool> verify) {
+   lock(Sync)if(DateTime.UtcNow<nextRefreshUtc&&refreshing==0)return;
+   Refresh(null,verify);
+  }
+
   static byte[] Download() {
+   try {return DownloadFrom(Source);}
+   catch(WebException) {return DownloadFrom(Mirror);}
+  }
+
+  static byte[] DownloadFrom(string address) {
    ManagedAccess.ConfigureControlTls();
-   var request=(HttpWebRequest)WebRequest.Create(Source);
+   var request=(HttpWebRequest)WebRequest.Create(address);
+   request.Accept="application/json";
+   request.UserAgent="DagamiAgentProxy/"+Brand.ReleaseTag;
    request.Proxy=null;
    request.AllowAutoRedirect=false;
    request.Timeout=7000;
@@ -136,7 +171,15 @@ namespace DevProxyApp {
   }
 
   internal static void Refresh(Func<byte[]> download,Func<DnsEndpoint,bool> verify) {
-   if(Interlocked.Exchange(ref refreshing,1)!=0)return;
+   bool own;
+   lock(Sync) {
+    own=refreshing==0;
+    if(own){RefreshComplete.Reset();Volatile.Write(ref refreshing,1);}
+   }
+   if(!own) {
+    RefreshComplete.Wait(TimeSpan.FromSeconds(12));
+    return;
+   }
    try {
     var document=Parse((download??Download)());
     var candidates=document.Providers.SelectMany(provider=>provider.Endpoints()).ToArray();
@@ -162,12 +205,18 @@ namespace DevProxyApp {
      }
      if(cachePath!=null)Save(document);
      providers=document.Providers;
+     nextRefreshUtc=DateTime.UtcNow.AddMinutes(10);
      status="Провайдеров в каталоге: "+providers.Length+". С проверенными адресами: "+providers.Count(item=>item.Addresses.Length>0)+".";
     }
    }catch(Exception error) {
-    lock(Sync)status=providers.Length==0?"Каталог недоступен.":"Не удалось обновить каталог. Используется последняя копия.";
+    lock(Sync) {
+     nextRefreshUtc=DateTime.UtcNow.AddMinutes(1);
+     status=providers.Length==0?"Каталог недоступен.":"Не удалось обновить каталог. Используется последняя копия.";
+    }
     Logger.Trace("[DNS shared catalogue] refresh: "+error.GetType().Name);
-   }finally {Interlocked.Exchange(ref refreshing,0);}
+   }finally {lock(Sync){Volatile.Write(ref refreshing,0);RefreshComplete.Set();}}
+   var notify=Refreshed;
+   if(notify!=null)notify();
   }
 
   static void Save(CatalogueDocument document) {

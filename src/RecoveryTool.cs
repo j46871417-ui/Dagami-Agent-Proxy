@@ -1,13 +1,17 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+#if !DAGAMI_CLI
 using System.Drawing;
+#endif
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+#if !DAGAMI_CLI
 using System.Windows.Forms;
+#endif
 
 namespace DevProxyApp {
  public sealed class RecoveryStep {
@@ -83,6 +87,7 @@ namespace DevProxyApp {
    if(args==null||args.Length==0)return false;
    return args[0]=="--recover"||args[0]=="recovery"||args[0]=="--restore-all"||args[0]=="--uninstall";
   }
+#if !DAGAMI_CLI
   public static void Run(string[] args,bool uninstall=false) {
    uninstall=uninstall||(args!=null&&args.Length>0&&args[0]=="--uninstall");
    if(args!=null&&Array.IndexOf(args,"--dry-run")>=0) {
@@ -92,6 +97,7 @@ namespace DevProxyApp {
    Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
    using(var window=new RecoveryForm(uninstall))Application.Run(window);
   }
+#endif
   public static IDisposable AcquireIdle() {
    var mutex=new Mutex(false,@"Local\"+NativeLaunchBroker.UserName);bool owned=false;
    try {
@@ -111,6 +117,7 @@ namespace DevProxyApp {
    public void Dispose(){if(mutex!=null){mutex.ReleaseMutex();mutex.Dispose();mutex=null;}}
   }
  }
+#if !DAGAMI_CLI
  public sealed class UninstallFile {public string Path{get;set;} public string Sha256{get;set;}}
  public sealed class UninstallPlan {
   public string Directory{get;set;} public List<UninstallFile> Files{get;set;}
@@ -201,4 +208,5 @@ Remove-Item -LiteralPath $PSCommandPath -Force
    finally{busy=false;if(!IsDisposed)action.Enabled=true;}
   }
  }
+#endif
 }

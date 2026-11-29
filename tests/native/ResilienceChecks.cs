@@ -164,7 +164,7 @@ class ResilienceChecks {
   var transport=typeof(MainForm).Assembly.GetType("DevProxyApp.GatewayTransport");var flags=BindingFlags.Static|BindingFlags.NonPublic;
   var candidates=(string[])transport.GetMethod("Candidates",flags).Invoke(null,new object[]{new Uri(ManagedAccess.Bootstrap)});
   Require(Array.IndexOf(candidates,"48.102.213.179")<0&&candidates.Length>=2,"Proxy fallback contains RU or has no reserve");
-  Require(candidates[0]=="test-dns.dagami.ru"&&Array.IndexOf(candidates,"45.86.72.85")>0&&Array.IndexOf(candidates,"179.254.186.80")>0,"Independent reserve or pinned US gateway is missing");
+  Require(candidates[0]=="test-dns.dagami.ru"&&Array.IndexOf(candidates,"45.86.72.85")<0&&Array.IndexOf(candidates,"179.254.186.80")>0,"Gateway did not switch to the new US entry");
   var customCandidates=(string[])transport.GetMethod("Candidates",flags).Invoke(null,new object[]{new Uri("https://custom.example:8443")});
   Require(customCandidates.Length==1&&customCandidates[0]=="custom.example","Custom gateway changed to a built-in gateway");
   int attempts=0;Func<string,TcpClient> dial=host=>{attempts++;return new TcpClient();};
@@ -189,25 +189,36 @@ class ResilienceChecks {
   }finally{ServicePointManager.SecurityProtocol=previous;}
   var invoke=managed.GetMethod("SendThroughControl",flags);
   var builtin=new Uri(ManagedAccess.Bootstrap);
-  Func<Uri,string,Func<Uri,Tuple<int,string>>,Tuple<int,string>> handle=
-    (uri,method,request)=>(Tuple<int,string>)invoke.Invoke(null,new object[]{uri,method,request});
+  Func<Uri,string,Func<Uri,Tuple<int,string>>,Func<Uri,Tuple<int,string>>,bool,Tuple<int,string>> handle=
+    (uri,method,request,status,pairing)=>(Tuple<int,string>)invoke.Invoke(null,new object[]{uri,method,request,status,pairing});
   foreach(var mode in new[]{"GET","POST"}) {
    var calls=new System.Collections.Generic.List<Uri>();
    var response=handle(builtin,mode,url=>{
     calls.Add(url);
     if(calls.Count==1)throw new WebException("fixture",WebExceptionStatus.SecureChannelFailure);
     return Tuple.Create(200,"ok");
-   });
-   Require(response.Item1==200&&calls.Count==2&&calls[0].Host=="dns.dagami.ru"&&calls[1]==builtin,"Managed TLS failure did not use the reserved control route");
+   },null,false);
+   Require(response.Item1==200&&calls.Count==2&&calls[0].Host=="dns.dagami.ru"&&calls[1].Host=="dagami.ru","Managed TLS failure did not use the reserved control route");
   }
   int attempted=0;bool failed=false;
-  try{handle(builtin,"POST",url=>{attempted++;throw new WebException("fixture",WebExceptionStatus.Timeout);});}
+  try{handle(builtin,"POST",url=>{attempted++;throw new WebException("fixture",WebExceptionStatus.Timeout);},url=>Tuple.Create(503,""),false);}
   catch(TargetInvocationException e){failed=e.InnerException is WebException;}
   Require(failed&&attempted==1,"Activation was sent twice when delivery was uncertain");
   attempted=0;
-  Require(handle(builtin,"POST",url=>{attempted++;return Tuple.Create(409,"");}).Item1==409&&attempted==1,"Reached gateway response was ignored");
+  Require(handle(builtin,"POST",url=>{attempted++;return Tuple.Create(409,"");},null,false).Item1==409&&attempted==1,"Reached gateway response was ignored");
+  attempted=0;bool checkedStatus=false;
+  var retried=handle(builtin,"POST",url=>{
+   if(++attempted==1)throw new WebException("fixture",WebExceptionStatus.Timeout);
+   Require(checkedStatus&&url.Host=="dagami.ru","Redeem was repeated without checking device status");
+   return Tuple.Create(200,"ok");
+  },url=>{checkedStatus=url.Host=="dagami.ru";return Tuple.Create(200,"{\"active\":false}");},false);
+  Require(attempted==2&&retried.Item1==200,"Redeem could not recover after a confirmed status check");
+  attempted=0;
+  var paired=handle(builtin,"POST",url=>{attempted++;return Tuple.Create(504,"");},
+    url=>Tuple.Create(200,"{\"active\":true}"),true);
+  Require(attempted==1&&paired.Item1==200,"An already-completed pairing was repeated");
   var custom=new Uri("https://example.invalid:7443");
-  Require(handle(custom,"GET",url=>Tuple.Create(200,url.AbsoluteUri)).Item2==custom.AbsoluteUri,"Custom endpoint was sent to Dagami");
+  Require(handle(custom,"GET",url=>Tuple.Create(200,url.AbsoluteUri),null,false).Item2==custom.AbsoluteUri,"Custom endpoint was sent to Dagami");
   Console.WriteLine("PASS: explicit managed TLS, restricted fallback and no replay on an ambiguous activation result");
  }
  static void Main() {

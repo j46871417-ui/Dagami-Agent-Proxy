@@ -494,7 +494,7 @@ namespace DevProxyApp
             var donate = new LinkLabel { Text = "Поддержать проект", AutoSize = true, LinkBehavior = LinkBehavior.HoverUnderline, LinkColor = FluentTheme.Accent, Margin = new Padding(0, 0, 0, 12), AccessibleName = "Поддержать проект — CloudTips" };
             donate.LinkClicked += (sender, e) => OpenCommunityLink("https://pay.cloudtips.ru/p/671fda86");
             footer.Controls.Add(donate);
-            foreach (var entry in new string[][] { new [] { "Канал в Telegram", "https://t.me/dagamvi", "Паблик Dagamvi" }, new [] { "Бот @bright26bot", ManagedAccess.BotChat, "Открыть бота bright26bot" } }) {
+            foreach (var entry in new string[][] { new [] { "Канал в Telegram", "https://t.me/dagamvi", "Паблик Dagamvi" } }) {
                 string address = entry[1];
                 var link = new LinkLabel { Text = entry[0], Tag = address, AccessibleName = entry[2], AutoSize = true,
                     LinkColor = FluentTheme.Muted, LinkBehavior = LinkBehavior.HoverUnderline, ActiveLinkColor = FluentTheme.Text, Margin = new Padding(0, 0, 0, 10) };
@@ -558,7 +558,7 @@ namespace DevProxyApp
             _autoAiStatus = new LinkLabel { Name = "AutomaticAiStatus", Dock = DockStyle.Fill, AutoEllipsis = true,
                 BackColor = Color.Transparent, ForeColor = Color.FromArgb(233, 240, 255), LinkColor = Color.FromArgb(233, 240, 255),
                 Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleLeft };
-            SetAppStatusLink(_autoAiStatus, "Подберёт и включит подключение для выбранного сервиса", false);
+            SetAppStatusLink(_autoAiStatus, "Сначала DNS, затем прокси", false);
             _autoAiStatus.LinkClicked += (sender, e) => ShowAutomaticAiDetails();
             var automaticStatusTip = new ToolTip();
             _autoAiStatus.TextChanged += (sender, e) => automaticStatusTip.SetToolTip(_autoAiStatus, _autoAiStatus.Text);
@@ -610,7 +610,7 @@ namespace DevProxyApp
             _targetList.HandleCreated += (sender, e) => FitNativeListColumns();
             BuildAppContextMenu();
             _targetList.SelectedIndexChanged += (sender, e) => {
-                if (_appFeedback != null) _appFeedback.Text = "Настройте один раз, затем запускайте приложение как обычно.";
+                if (_appFeedback != null) _appFeedback.Text = string.Empty;
                 if (!_nativeBusy && _targetList.SelectedItems.Count > 0) {
                     string service = AppDiagnosticService((AppTarget)_targetList.SelectedItems[0].Tag);
                     if (service != null && _autoAiService.Items.Contains(service)) _autoAiService.SelectedItem = service;
@@ -628,10 +628,10 @@ namespace DevProxyApp
             _selectedAppHeading.AutoSize = false; _selectedAppHeading.Dock = DockStyle.Fill; _selectedAppHeading.Margin = Padding.Empty;
             actionRows.Controls.Add(_selectedAppHeading, 0, 0);
             var launch = new FlowLayoutPanel { Name = "AppActionRow", Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
-            _patchAppAction = AddNativeButton(launch, "Пропатчить", PatchSelectedNativeTarget);
             _primaryAppAction = AddNativeButton(launch, "Запустить через Dagami", RunPrimaryNativeAction);
             _primaryAppAction.Primary = true;
-            _unpatchAppAction = AddNativeButton(launch, "Отменить патч", UnpatchSelectedNativeTarget);
+            _patchAppAction = AddNativeButton(launch, "Настроить запуск", PatchSelectedNativeTarget);
+            _unpatchAppAction = AddNativeButton(launch, "Вернуть запуск", UnpatchSelectedNativeTarget);
             _checkAppAction = AddNativeButton(launch, "Проверить и восстановить", CheckSelectedApp);
             _checkAppAction.Name = "CheckAppAction";
             _checkAppAction.Visible = false;
@@ -667,7 +667,7 @@ namespace DevProxyApp
             _shortcutExplanation = new Label { Dock = DockStyle.Fill, ForeColor = FluentTheme.Muted, Font = new Font("Segoe UI", 9), Margin = Padding.Empty };
             actionRows.Controls.Add(_shortcutExplanation, 0, 6);
             _appFeedback = new Label { Dock = DockStyle.Fill, ForeColor = FluentTheme.Muted, Font = new Font("Segoe UI", 9), Margin = Padding.Empty,
-                AutoEllipsis=true, Text = "Настройте один раз, затем запускайте приложение как обычно." };
+                AutoEllipsis=true };
             var feedbackTip=new ToolTip{AutoPopDelay=30000,InitialDelay=400,ReshowDelay=100};
             _appFeedback.TextChanged+=(sender,e)=>feedbackTip.SetToolTip(_appFeedback,_appFeedback.Text);
             _shortcutExplanation.TextChanged+=(sender,e)=>feedbackTip.SetToolTip(_shortcutExplanation,_shortcutExplanation.Text);
@@ -675,6 +675,19 @@ namespace DevProxyApp
             _appStatusTip = feedbackTip;
             Disposed+=(sender,e)=>feedbackTip.Dispose();
             actionRows.Controls.Add(_appFeedback, 0, 7);
+            // Give the list back the rows used only for optional settings and results.
+            Action fitAppCard=()=>{
+                int options=_blockAntigravityUpdates.Visible?22:0;
+                int preparation=string.IsNullOrEmpty(_clientPreparationStatus.Text)?0:20;
+                int feedback=string.IsNullOrEmpty(_appFeedback.Text)?0:20;
+                actionRows.RowStyles[3].Height=options;
+                actionRows.RowStyles[5].Height=preparation;
+                apps.RowStyles[3].Height=164+options+preparation+feedback;
+            };
+            _blockAntigravityUpdates.VisibleChanged+=(sender,e)=>fitAppCard();
+            _clientPreparationStatus.TextChanged+=(sender,e)=>fitAppCard();
+            _appFeedback.TextChanged+=(sender,e)=>fitAppCard();
+            fitAppCard();
             actionCard.Controls.Add(actionRows); apps.Controls.Add(actionCard, 0, 3);
 
             Panel antigravityPage = BuildAntigravityPage();

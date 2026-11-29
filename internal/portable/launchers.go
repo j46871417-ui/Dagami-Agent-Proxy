@@ -287,6 +287,29 @@ func (c *Controller) LauncherStatus(id string) LauncherStatus {
 	if e != nil {
 		return LauncherStatus{Issue: e.Error()}
 	}
+	return c.launcherStatus(j, id)
+}
+
+// Read the journal once when rendering the entire application list.
+func (c *Controller) LauncherRepairNeeded(apps []App) bool {
+	if c.preview || len(apps) == 0 {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	j, err := c.readLaunchers()
+	if err != nil {
+		return true
+	}
+	for _, app := range apps {
+		if c.launcherStatus(j, app.ID).Issue != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Controller) launcherStatus(j launcherJournal, id string) LauncherStatus {
 	record, ok := j.Apps[id]
 	if !ok {
 		return LauncherStatus{}

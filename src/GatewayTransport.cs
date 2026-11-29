@@ -14,7 +14,7 @@ namespace DevProxyApp {
   internal static string[] Candidates(Uri address) {
    // Control-plane may use a different country. Proxy data never falls back to RU.
    return address.Authority.Equals("test-dns.dagami.ru:9443",StringComparison.OrdinalIgnoreCase)
-    ?new[]{address.IdnHost,"179.254.186.80","45.86.72.85","31.76.52.235","150.241.83.174"}:new[]{address.IdnHost};
+    ?new[]{address.IdnHost,"179.254.186.80","31.76.52.235","150.241.83.174"}:new[]{address.IdnHost};
   }
   internal static GatewayConnection TryCandidates(IEnumerable<string> hosts,Func<string,TcpClient> dial,Func<TcpClient,Stream> secure) {
    Exception last=null;
