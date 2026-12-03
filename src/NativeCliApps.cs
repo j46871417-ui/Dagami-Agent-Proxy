@@ -204,7 +204,10 @@ namespace DevProxyApp {
    if(AntigravityIntegration.Supports(executable) && ConfigManager.Instance.PrepareAntigravityClient)
     Console.Error.WriteLine(AntigravityIntegration.PrepareClient(executable).Message);
    using(var activity=NativeUpdates.AcquireActivity(true))using(var bridge=new LocalProxyBridge()){
-    if(!bridge.Start(0,upstream,dnsHost))throw new IOException("Не удалось запустить локальный мост CLI.");
+    var config=ConfigManager.Instance;
+     if(!bridge.StartProfile(0,upstream,dnsHost,config.UsesProfileDns(upstream,dnsHost)))
+      throw new IOException("Не удалось запустить локальный мост CLI.");
+     if(upstream==config.LastProxy)bridge.ConfigureHttpsReserve(config.HttpsReserveFor(upstream,config.PublicProxySelected));
     using(var job=new JobObjectManager())using(var child=Process.Start(CreateStart(executable,args,"http://127.0.0.1:"+bridge.BoundPort,workingDirectory))){
      if(child==null)throw new IOException("Процесс CLI не создан.");
      if(!job.AssignProcess(child.Handle))Logger.Log("[CLI] Job Object unavailable; descendant cleanup is not guaranteed.");

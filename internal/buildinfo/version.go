@@ -1,4 +1,5 @@
 package buildinfo
 
-const Version = "0.8.2"
+const NumericVersion = "0.8.3"
+const Version = NumericVersion + "-beta"
 const ReleaseTag = "v" + Version

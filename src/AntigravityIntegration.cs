@@ -557,11 +557,23 @@ namespace DevProxyApp
         private readonly string _configuredServer;
         private readonly string[] _servers;
         private readonly IPEndPoint[] _testEndpoints;
+        private readonly DnsEndpoint[] _profileEndpoints;
+        private readonly System.Threading.CancellationToken _probeCancellation;
         private readonly int _timeout = 1000;
         private readonly object _sync = new object();
         private readonly Dictionary<string, Tuple<DateTime, IPAddress, DnsEndpoint>> _cache = new Dictionary<string, Tuple<DateTime, IPAddress, DnsEndpoint>>();
         private readonly Dictionary<string, DateTime> _cooldown = new Dictionary<string, DateTime>();
-        public ScopedDnsResolver(string server) { _configuredServer=server; _servers = ServerCandidates(server); }
+        public ScopedDnsResolver(string server):this(server,System.Threading.CancellationToken.None) {}
+        internal ScopedDnsResolver(string server,System.Threading.CancellationToken token,bool profileDns=false) {
+            _configuredServer=server;
+            _probeCancellation=token;
+            if(profileDns) {
+                _profileEndpoints=DnsCatalogue.ForUrl(server)??DnsProviders.ParseCustomSpec(server,token);
+                if(_profileEndpoints==null||_profileEndpoints.Length==0)throw new IOException("Не удалось определить адрес DNS профиля.");
+                _servers=new string[0];
+            } else _servers=DnsProviders.Addresses(server,token);
+        }
+        internal string ProfileDnsProvider { get { return _profileEndpoints==null?null:_profileEndpoints[0].Provider; } }
         internal ScopedDnsResolver(IPEndPoint[] endpoints, int timeout) { _testEndpoints = endpoints; _servers = new string[0]; _timeout = timeout; }
 
         public static readonly string[] DnsOnlyGoogleDependencies = new string[] { "aicode.googleapis.com", "cloudaicompanion.googleapis.com", "cloudresourcemanager.googleapis.com", "aiplatform.googleapis.com", "developerconnect.googleapis.com" };
@@ -704,13 +716,14 @@ namespace DevProxyApp
                 foreach (string label in host.Split('.')) { byte[] bytes = Encoding.ASCII.GetBytes(label); buffer.WriteByte((byte)bytes.Length); buffer.Write(bytes, 0, bytes.Length); }
                 buffer.Write(new byte[] { 0, 0, 1, 0, 1 }, 0, 5); query = buffer.ToArray();
             }
-            var managed = _testEndpoints == null ? DnsProviders.ExtendedPool(_configuredServer) : null;
+            var managed = _testEndpoints == null ? _profileEndpoints??DnsProviders.ExtendedPool(_configuredServer,_probeCancellation) : null;
             if(managed!=null){
                 var candidates=PrioritizeEndpoints(managed);
                 var deadline=Stopwatch.StartNew();int remainingAttempts=candidates.Length;
                 foreach(var endpoint in candidates)try{
+                    _probeCancellation.ThrowIfCancellationRequested();
                     int remaining=5000-(int)deadline.ElapsedMilliseconds;if(remaining<=0)break;
-                    int timeout=DnsProviders.AttemptTimeout(remaining,remainingAttempts--,1600);
+                    int timeout=DnsProviders.AttemptTimeout(remaining,remainingAttempts--,_probeCancellation.CanBeCanceled?800:1600);
                     int ttl;var address=ParseAnswer(DnsHttpsTransport.Exchange(endpoint,query,Math.Min(remaining,timeout)),transaction,host,out ttl);
                     source=endpoint;
                     lock(_sync){_cooldown.Remove(endpoint.Address+"/"+(endpoint.Protocol??"HTTPS"));if(ttl>0)_cache[host]=Tuple.Create(DateTime.UtcNow.AddSeconds(ttl),address,source);}
@@ -907,18 +920,22 @@ namespace DevProxyApp
             return DescribeHttpResult(host,path,ProbeHttp(host,path,contentType,body,bridgePort,null,0,out location),token);
         }
 
-        internal static int ProbeHttpStatus(string host,string path,string body,int bridgePort,string headers,int timeout,out string location,string contentType="application/json")
+        internal static int ProbeHttpStatus(string host,string path,string body,int bridgePort,string headers,int timeout,out string location,string contentType="application/json",System.Threading.CancellationToken token=default(System.Threading.CancellationToken))
         {
-            return HttpStatus(ProbeHttp(host,path,contentType,body,bridgePort,headers,timeout,out location));
+            return HttpStatus(ProbeHttp(host,path,contentType,body,bridgePort,headers,timeout,out location,token));
         }
 
-        private static string ProbeHttp(string host,string path,string contentType,string body,int bridgePort,string headers,int timeout,out string location)
+        private static string ProbeHttp(string host,string path,string contentType,string body,int bridgePort,string headers,int timeout,out string location,System.Threading.CancellationToken token=default(System.Threading.CancellationToken))
         {
+            token.ThrowIfCancellationRequested();
             using (var client = new TcpClient())
+            using (token.Register(client.Close))
             using (var deadline = timeout>0 ? new System.Threading.Timer(_=>client.Close(),null,timeout,System.Threading.Timeout.Infinite) : null) {
                 IAsyncResult connection = client.BeginConnect(IPAddress.Loopback, bridgePort, null, null);
                 using (connection.AsyncWaitHandle) {
-                    if (!connection.AsyncWaitHandle.WaitOne(3000)) throw new TimeoutException("Локальный мост не отвечает.");
+                    int signaled=System.Threading.WaitHandle.WaitAny(new[]{connection.AsyncWaitHandle,token.WaitHandle},3000);
+                    token.ThrowIfCancellationRequested();
+                    if(signaled==System.Threading.WaitHandle.WaitTimeout)throw new TimeoutException("Локальный мост не отвечает.");
                     client.EndConnect(connection);
                 }
                 client.ReceiveTimeout = 20000; client.SendTimeout = 10000;

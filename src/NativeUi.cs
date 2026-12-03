@@ -59,7 +59,7 @@ namespace DevProxyApp
         private Label _shortcutState;
         private Label _clientPreparationStatus;
         private ContextMenuStrip _appActions;
-        private ToolStripMenuItem _stopAppItem, _removeAppItem;
+        private ToolStripMenuItem _stopAppItem, _removeAppItem, _resetAppRouteItem;
         private Panel[] _pageControls;
         private int _activeFluentPage;
         private string[] _pageNames, _pageDescriptions;
@@ -254,9 +254,9 @@ namespace DevProxyApp
 
         }
 
-        private void ExecuteNativeAction(Action action)
+        private void ExecuteNativeAction(Action action, bool allowWhileBusy = false)
         {
-            if (_nativeBusy) return;
+            if (_nativeBusy && !allowWhileBusy) return;
             try { action(); }
             catch (Exception ex) {
                 Logger.Log("[UI] " + (action == null ? "<no action>" : action.Method.Name) + ": " + BugReports.Clean(ex.ToString()));
@@ -281,6 +281,13 @@ namespace DevProxyApp
                 StopSelectedNativeSession(); _appFeedback.Text = "Приложение остановлено.";
             });
             _appActions.Items.Add(_stopAppItem);
+            _resetAppRouteItem = AppMenuItem("Сбросить маршрут Antigravity", () => {
+                ConfigManager.Instance.ClearAntigravityLaunchRoute();
+                _appFeedback.Text = "При следующем запуске Antigravity будет использовано общее подключение Dagami.";
+                UpdateAppActionState();
+            });
+            _resetAppRouteItem.Available = false;
+            _appActions.Items.Add(_resetAppRouteItem);
             _removeAppItem = AppMenuItem("Удалить из списка", () => {
                 if (_unpatchAppAction.Enabled) throw new InvalidOperationException("Сначала нажмите «Вернуть запуск» в карточке приложения.");
                 NativeSession session; if (_nativeSessions.TryGetValue(SelectedNativeTarget().Id, out session) && session.RunningProcess != null)
@@ -290,7 +297,10 @@ namespace DevProxyApp
             });
             _appActions.Items.Add(_removeAppItem);
             _appActions.Opening += (sender, e) => {
-                e.Cancel = _nativeBusy || _targetList.SelectedItems.Count == 0 || (!_stopAppItem.Enabled && !_removeAppItem.Enabled);
+                bool canReset = _targetList.SelectedItems.Count > 0 &&
+                    AntigravityIntegration.IsIde(SelectedNativeTarget().ExePath) && ConfigManager.Instance.HasAntigravityLaunchRoute;
+                _resetAppRouteItem.Available = canReset;
+                e.Cancel = _nativeBusy || _targetList.SelectedItems.Count == 0 || (!_stopAppItem.Enabled && !_removeAppItem.Enabled && !canReset);
             };
             _targetList.ContextMenuStrip = _appActions;
             _targetList.MouseDown += (sender, e) => {
@@ -397,14 +407,14 @@ namespace DevProxyApp
             }
             if (!target.IsInstalled) return;
             var config = ConfigManager.Instance;
-            if (!string.IsNullOrEmpty(config.LastLoadError) || !HasConfiguredConnection(config.LastProxy, config.UseDagamiDns, config.UseProxy)) {
+            if (!HasLaunchConnection(target,config)) {
                 if (!CanConnectSelectedApp(config)) { ShowFluentPage(1); return; }
                 var activation = OpenManagedKey();
                 if (activation == DialogResult.Retry) {
                     _appFeedback.Text = "Ключ сохранён. Повторите «Запустить через Dagami», когда шлюз станет доступен.";
                     return;
                 }
-                if (activation != DialogResult.OK || !HasConfiguredConnection(config.LastProxy, config.UseDagamiDns, config.UseProxy)) return;
+                if (activation != DialogResult.OK || !HasLaunchConnection(target,config)) return;
             }
             // Diagnostics are advisory. Launch uses saved parameters and must not
             // depend on a stale probe result or a writable settings directory.
@@ -423,6 +433,13 @@ namespace DevProxyApp
                 MessageBox.Show(this, ex.Message, "Ошибка запуска", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 _appFeedback.Text = ex.Message;
             } finally { _nativeBusy = false; SetNativeButtonsEnabled(true); QueueClientStatus(true); UpdateNativeStatus(); }
+        }
+
+        private static bool HasLaunchConnection(AppTarget target,ConfigManager config)
+        {
+            return string.IsNullOrEmpty(config.LastLoadError) &&
+                ((target!=null&&AntigravityIntegration.IsIde(target.ExePath)&&config.AntigravityLaunchRoute()!=null) ||
+                 HasConfiguredConnection(config.LastProxy,config.UseDagamiDns,config.UseProxy));
         }
 
         private static bool CanConnectSelectedApp(ConfigManager config)
@@ -524,7 +541,8 @@ namespace DevProxyApp
 
         private async void PollAntigravityModel(string id, NativeSession session)
         {
-            if (session.ModelLog == null || session.ModelPollPending || session.ModelBridge != _rescueBridge) return;
+            var bridge = AppDiagnosticBridge(session);
+            if (session.ModelLog == null || session.ModelPollPending || bridge == null || session.ModelBridge != bridge) return;
             session.ModelPollPending = true;
             AntigravityModelOutcome outcome;
             try { outcome = await System.Threading.Tasks.Task.Run(new Func<AntigravityModelOutcome>(session.ModelLog.ReadNew)); }
@@ -538,7 +556,8 @@ namespace DevProxyApp
 
             NativeSession current;
             if (IsDisposed || Disposing || _exitRequested ||
-                !_nativeSessions.TryGetValue(id, out current) || current != session || session.ModelBridge != _rescueBridge) return;
+                !_nativeSessions.TryGetValue(id, out current) || current != session ||
+                session.ModelBridge != bridge || AppDiagnosticBridge(session) != bridge) return;
 
             bool previouslyObserved = session.ModelRouteObserved;
             var previousDns = session.ModelDnsSource;
@@ -623,6 +642,13 @@ namespace DevProxyApp
                 route = "API: через прокси";
                 details = "Мост установил соединение с API без выбранного Smart DNS. " + details;
             }
+            if (runningSession == null && service == "Antigravity" && AntigravityIntegration.IsIde(target.ExePath) &&
+                ConfigManager.Instance.AntigravityLaunchRoute() != null)
+            {
+                route = "Маршрут: сохранён для запуска";
+                details = "Проверенный маршрут применяется при запуске Antigravity через Dagami.";
+                routeAction = false;
+            }
             SetAppStatusLink(_appRouteStatus, route, routeAction);
             if (_appStatusTip.GetToolTip(_appRouteStatus) != details) _appStatusTip.SetToolTip(_appRouteStatus, details);
 
@@ -693,8 +719,8 @@ namespace DevProxyApp
             if (_preview) return;
             var target = SelectedNativeTarget();
             var config = ConfigManager.Instance;
-            bool configured = string.IsNullOrEmpty(config.LastLoadError) &&
-                HasConfiguredConnection(config.LastProxy, config.UseDagamiDns, config.UseProxy);
+            bool configured = HasLaunchConnection(target,config);
+            bool hasAppRoute = AntigravityIntegration.IsIde(target.ExePath)&&config.AntigravityLaunchRoute()!=null;
             _nativeBusy = true;
             SetNativeButtonsEnabled(false);
             _appFeedback.Text = "Проверяем запуск приложения…";
@@ -706,7 +732,8 @@ namespace DevProxyApp
                     _appFeedback.Text = "Выберите приложение и повторите проверку.";
                     return;
                 }
-                string connection = !configured ? "Подключение нужно настроить." : _bridgePort > 0
+                string connection = !configured ? "Подключение нужно настроить." : hasAppRoute
+                    ? "Маршрут Antigravity сохранён для запуска через Dagami." : _bridgePort > 0
                     ? "Локальный мост запущен." : "Локальный мост остановлен.";
                 string report = "Приложение · " + (check.Installed ? "найдено" : "файл не найден") +
                     "\r\n" + check.Launcher + "\r\n" + connection;
@@ -781,7 +808,7 @@ namespace DevProxyApp
         {
             if (_primaryAppAction == null || _nativeBusy) return;
             AppTarget target = _targetList.SelectedItems.Count == 0 ? null : (AppTarget)_targetList.SelectedItems[0].Tag;
-            bool configured = string.IsNullOrEmpty(ConfigManager.Instance.LastLoadError) && HasConfiguredConnection(ConfigManager.Instance.LastProxy, ConfigManager.Instance.UseDagamiDns, ConfigManager.Instance.UseProxy);
+            bool configured = HasLaunchConnection(target,ConfigManager.Instance);
             NativeSession session = null;
             bool running = target != null && _nativeSessions.TryGetValue(target.Id, out session) && session.RunningProcess != null;
             _selectedAppHeading.Text = target == null ? "Выберите приложение" : target.DisplayName;
@@ -840,11 +867,11 @@ namespace DevProxyApp
             return status == "Патч: не удалось проверить данные восстановления" || status == "Патч: не удалось проверить";
         }
 
-        private FluentButton AddNativeButton(Control parent, string text, Action action)
+        private FluentButton AddNativeButton(Control parent, string text, Action action, Func<bool> allowWhileBusy = null)
         {
             var button = new FluentButton { Text = text, AutoSize = true, Height = 34, Primary = false };
             button.Click += (s, e) => {
-                ExecuteNativeAction(action);
+                ExecuteNativeAction(action, allowWhileBusy != null && allowWhileBusy());
             };
             _nativeButtons.Add(button);
             parent.Controls.Add(button);

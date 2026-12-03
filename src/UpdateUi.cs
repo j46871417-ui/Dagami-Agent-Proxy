@@ -36,7 +36,7 @@ namespace DevProxyApp {
   readonly TextBox details=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill};
   readonly Label status=new Label{Dock=DockStyle.Fill,AutoSize=false};
   readonly CheckBox automatic=new CheckBox{Text="Проверять обновления автоматически (раз в 6 часов)",AutoSize=true};
-  readonly CheckBox prerelease=new CheckBox{Text="Включая предварительные версии (alpha)",AutoSize=true};
+  readonly CheckBox prerelease=new CheckBox{Text="Включая предварительные версии (alpha и beta)",AutoSize=true};
   readonly Button check=new FluentButton{Text="Проверить",AutoSize=true,Primary=true};
   readonly Button install=new FluentButton{Text="Скачать и установить",AutoSize=true,Primary=true};
   readonly Button close=new Button{Text="Закрыть",AutoSize=true};

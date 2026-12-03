@@ -140,6 +140,49 @@ class DnsTransportChecks {
    }}finally{upstream.Stop();worker.Join(1000);if(unavailable!=null)unavailable.Close();}
   }
  }
+ static void ExternalProfileDnsUsesProxy() {
+  var resolverFlags=BindingFlags.Instance|BindingFlags.NonPublic;
+  var pinned=(ScopedDnsResolver)Activator.CreateInstance(typeof(ScopedDnsResolver),resolverFlags,null,
+   new object[]{"tls://fixture.invalid:853#127.0.0.1",CancellationToken.None,true},null);
+  var pinnedEndpoints=(DnsEndpoint[])typeof(ScopedDnsResolver).GetField("_profileEndpoints",resolverFlags).GetValue(pinned);
+  Assert(pinnedEndpoints.Length==1&&pinnedEndpoints[0].Host=="fixture.invalid"&&pinnedEndpoints[0].Address=="127.0.0.1",
+   "An explicitly selected profile resolver gained implicit fallback providers");
+  using(var dns=new Server("dead"))using(var bridge=new LocalProxyBridge()){
+   var upstream=new TcpListener(IPAddress.Loopback,0);upstream.Start();
+   try {
+    var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+    int port=((IPEndPoint)upstream.LocalEndpoint).Port;
+    Assert((bool)typeof(LocalProxyBridge).GetMethod("StartProfile",flags)
+     .Invoke(bridge,new object[]{0,"http://127.0.0.1:"+port,null,true}),"External DNS fixture bridge failed");
+    var resolver=Resolver(dns);
+    var cache=(Dictionary<string,Tuple<DateTime,IPAddress,DnsEndpoint>>)typeof(ScopedDnsResolver).GetField("_cache",flags).GetValue(resolver);
+    cache["www.googleapis.com"]=Tuple.Create(DateTime.UtcNow.AddMinutes(1),IPAddress.Parse("127.203.10.17"),(DnsEndpoint)null);
+    typeof(LocalProxyBridge).GetField("_scopedDns",flags).SetValue(bridge,resolver);
+    using(var downstream=new TcpClient("127.0.0.1",bridge.BoundPort)){
+     var stream=downstream.GetStream();stream.ReadTimeout=5000;
+     byte[] request=Encoding.ASCII.GetBytes("CONNECT www.googleapis.com:443 HTTP/1.1\r\nHost: www.googleapis.com:443\r\n\r\n");
+     stream.Write(request,0,request.Length);
+     var pending=upstream.BeginAcceptTcpClient(null,null);
+     using(var accepted=pending.AsyncWaitHandle){
+      Assert(accepted.WaitOne(5000),"DNS-resolved traffic bypassed the external proxy");
+      using(var peer=upstream.EndAcceptTcpClient(pending)){
+       peer.GetStream().ReadTimeout=5000;
+       Assert(Header(peer.GetStream()).StartsWith("CONNECT 127.203.10.17:443 "),"The external proxy received the hostname instead of the DNS result");
+       byte[] response=Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\n\r\n");
+       peer.GetStream().Write(response,0,response.Length);
+       Assert(Header(stream).Contains(" 200 "),"The DNS-resolved tunnel failed");
+      }
+     }
+    }
+    using(var downstream=new TcpClient("127.0.0.1",bridge.BoundPort)){
+     var stream=downstream.GetStream();stream.ReadTimeout=5000;
+     byte[] request=Encoding.ASCII.GetBytes("CONNECT oauth2.googleapis.com:443 HTTP/1.1\r\nHost: oauth2.googleapis.com:443\r\n\r\n");
+     stream.Write(request,0,request.Length);
+     Assert(Header(stream).Contains(" 502 ")&&!upstream.Pending(),"Failed profile DNS silently switched to the proxy resolver");
+    }
+   } finally {upstream.Stop();}
+  }
+ }
  static void CloudCodeHonorsSmartDns(string host){
   var destination=new TcpListener(IPAddress.Parse("127.203.10.19"),443);destination.Start();
   var upstream=new TcpListener(IPAddress.Loopback,0);upstream.Start();Exception failure=null;
@@ -202,6 +245,7 @@ class DnsTransportChecks {
   Assert(LocalProxyBridge.IsCloudCodeApiHost("DAILY-CLOUDCODE-PA.GOOGLEAPIS.COM.")&&!LocalProxyBridge.IsCloudCodeApiHost("daily-cloudcode-pa.googleapis.com.evil.invalid"),"Cloud Code host matching is not exact");
   using(var server=new Server("valid")){var resolver=Resolver(server);resolver.Resolve("www.googleapis.com");resolver.Resolve("www.googleapis.com");Assert(server.UdpQueries==2,"TTL zero answer was cached");bool rejected=false;try{resolver.Resolve("www.googleapis.com.attacker.invalid");}catch(InvalidOperationException){rejected=true;}Assert(rejected&&server.UdpQueries==2,"Unscoped host queried");}
   CheckDohReuse();
+  ExternalProfileDnsUsesProxy();
   Console.WriteLine("PASS "+checks+" DNS pool, DoH reuse, UDP/TCP framing, truncation, failover/cooldown, TTL and reply validation checks (local fixtures only)");return 0;
  }catch(Exception error){Console.Error.WriteLine(error);return 1;}}
 }

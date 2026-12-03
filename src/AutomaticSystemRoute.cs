@@ -4,6 +4,9 @@ using System.IO;
 using System.Threading.Tasks;
 
 namespace DevProxyApp {
+ internal sealed class AutomaticDnsApplyRejectedException:IOException {
+  internal AutomaticDnsApplyRejectedException(string message):base(message){}
+ }
  internal sealed class AutomaticRouteRollbackException:IOException {
   internal AutomaticRouteRollbackException(string message,Exception inner):base(message,inner){}
  }
@@ -24,6 +27,9 @@ namespace DevProxyApp {
     var errors=new List<string>();
     if(changedProxy)try{restoreProxy();}catch(Exception error){errors.Add("прокси: "+error.GetType().Name);}
     if(changedDns)try{await restoreDns();}catch(Exception error){errors.Add("DNS: "+error.GetType().Name);}
+    if(failure is SystemDnsOperationUnconfirmedException)
+     throw new AutomaticRouteRollbackException(failure.Message+
+      (errors.Count==0?"":" Откат требует внимания: "+string.Join(", ",errors)+"."),failure);
     if(errors.Count>0)throw new AutomaticRouteRollbackException(failure.Message+" Откат требует внимания: "+string.Join(", ",errors)+". Откройте «DNS» / «Восстановление»; копия сохранена.",failure);
     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
   }

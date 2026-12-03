@@ -558,7 +558,7 @@ namespace DevProxyApp
             _autoAiStatus = new LinkLabel { Name = "AutomaticAiStatus", Dock = DockStyle.Fill, AutoEllipsis = true,
                 BackColor = Color.Transparent, ForeColor = Color.FromArgb(233, 240, 255), LinkColor = Color.FromArgb(233, 240, 255),
                 Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleLeft };
-            SetAppStatusLink(_autoAiStatus, "Сначала DNS, затем прокси", false);
+            SetAppStatusLink(_autoAiStatus, "Готов к подбору подключения", false);
             _autoAiStatus.LinkClicked += (sender, e) => ShowAutomaticAiDetails();
             var automaticStatusTip = new ToolTip();
             _autoAiStatus.TextChanged += (sender, e) => automaticStatusTip.SetToolTip(_autoAiStatus, _autoAiStatus.Text);

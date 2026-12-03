@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Security;
@@ -11,6 +12,11 @@ using System.Threading;
 using System.Threading.Tasks;
 
 namespace DevProxyApp {
+ internal sealed class SocksConnectException : IOException {
+  internal readonly int Status;
+  internal SocksConnectException(int status):base("SOCKS CONNECT rejected") { Status=status; }
+ }
+
  public sealed class UpstreamConnectException : IOException {
   public int Status {get;private set;}
   public UpstreamConnectException(int status):this(status,"Upstream proxy refused CONNECT; HTTP status="+status){}
@@ -90,7 +96,8 @@ namespace DevProxyApp {
     request.Write(new byte[]{5,1,0,kind},0,4);if(kind==3)request.WriteByte((byte)target.Length);request.Write(target,0,target.Length);request.WriteByte((byte)(port>>8));request.WriteByte((byte)port);
     byte[] bytes=request.ToArray();stream.Write(bytes,0,bytes.Length);
    }
-   byte[] header=new byte[4];ReadExact(stream,header,4);if(header[0]!=5||header[1]!=0||header[2]!=0)throw new IOException("SOCKS CONNECT rejected");
+   byte[] header=new byte[4];ReadExact(stream,header,4);if(header[0]!=5||header[2]!=0)throw new IOException("Invalid SOCKS CONNECT response");
+   if(header[1]!=0)throw new SocksConnectException(header[1]);
    int length;if(header[3]==1)length=4;else if(header[3]==4)length=16;else if(header[3]==3){int n=stream.ReadByte();if(n<1)throw new IOException("Invalid SOCKS reply");length=n;}else throw new IOException("Invalid SOCKS address type");
    ReadExact(stream,new byte[length+2],length+2);
   }
@@ -131,6 +138,7 @@ namespace DevProxyApp {
   }
  }
  internal sealed class PublicProxyProbe {
+  internal static readonly PublicProxyProbe AlreadyChecked=new PublicProxyProbe(false,"маршрут уже проверен");
   internal readonly bool Responded;
   internal readonly string Failure;
   internal PublicProxyProbe(bool responded,string failure) {Responded=responded;Failure=failure;}
@@ -139,12 +147,13 @@ namespace DevProxyApp {
  internal sealed class PublicProxyScan {
   readonly IList<Uri> _candidates;
   readonly PublicProxyProbe[] _results;
-  readonly int _offset, _firstAlternative;
-  internal readonly int SelectedNumber, Total, Checked, Passed, Responded;
+  readonly int _offset;
+  readonly IEnumerable<int> _recent;
+  internal readonly int SelectedNumber, Total, Checked, Passed, Responded, Skipped;
   internal string Proxy {get {return SelectedNumber==0?null:Address(SelectedNumber);}}
   internal string Address(int number) {return _candidates[number-1].GetLeftPart(UriPartial.Authority);}
   internal IEnumerable<int> OtherPassedNumbers() {
-   for(int i=_firstAlternative;i<_results.Length;i++) {
+   foreach(int i in _recent) {
     int number=_offset+i+1;
     if(_results[i]!=null&&_results[i].Failure==null&&number!=SelectedNumber)yield return number;
    }
@@ -157,15 +166,16 @@ namespace DevProxyApp {
    return 0;
   }
 
-  internal PublicProxyScan(IList<Uri> candidates,PublicProxyProbe[] results,int offset,int selectedNumber,int firstAlternative=0) {
+  internal PublicProxyScan(IList<Uri> candidates,PublicProxyProbe[] results,int offset,int selectedNumber,int[] recent=null) {
    _candidates=candidates;
    _results=(PublicProxyProbe[])results.Clone();
    _offset=offset;
-   _firstAlternative=firstAlternative;
+   _recent=recent??Enumerable.Range(0,results.Length);
    SelectedNumber=selectedNumber;
    Total=candidates.Count;
    foreach(var result in _results) {
     if(result==null)continue;
+    if(result==PublicProxyProbe.AlreadyChecked){Skipped++;continue;}
     Checked++;
     if(result.Responded)Responded++;
     if(result.Failure==null)Passed++;
@@ -175,6 +185,16 @@ namespace DevProxyApp {
   internal IEnumerable<int> RespondedNumbers() {
    for(int i=0;i<_results.Length;i++)
     if(_results[i]!=null&&_results[i].Responded)yield return _offset+i+1;
+  }
+
+  internal IEnumerable<int> RecentRespondedNumbers() {
+   foreach(int i in _recent)
+    if(_results[i]!=null&&_results[i].Responded)yield return _offset+i+1;
+  }
+
+  internal IEnumerable<int> RecentCheckedNumbers() {
+   foreach(int i in _recent)
+    if(_results[i]!=null&&_results[i]!=PublicProxyProbe.AlreadyChecked)yield return _offset+i+1;
   }
 
   internal string Summary(int connectedNumber=0) {
@@ -205,39 +225,59 @@ namespace DevProxyApp {
   const int Parallelism=16;
   readonly IList<Uri> candidates;
   readonly PublicProxyProbe[] results;
-  int checkedCount,responded,passed;
+  int scanned,checkedCount,responded,passed;
 
   internal PublicProxySearch(IList<Uri> candidates) {
    this.candidates=candidates;
    results=new PublicProxyProbe[candidates.Count];
   }
 
-  internal bool HasRemaining {get {return checkedCount<results.Length;}}
+  internal bool HasRemaining {get {return scanned<results.Length;}}
+  internal PublicProxyScan Snapshot() {return new PublicProxyScan(candidates,results,0,0);}
 
-  internal PublicProxyScan Next(Func<Uri,PublicProxyProbe> verify,IProgress<string> progress,CancellationToken token) {
-   int selected=0, batchStart=checkedCount;
+  internal PublicProxyScan Next(Func<Uri,CancellationToken,PublicProxyProbe> verify,IProgress<string> progress,CancellationToken token) {
+   return Scan(verify,progress,token,false);
+  }
+
+  internal PublicProxyScan NextBatch(Func<Uri,CancellationToken,PublicProxyProbe> verify,IProgress<string> progress,CancellationToken token) {
+   return Scan(verify,progress,token,true);
+  }
+
+  PublicProxyScan Scan(Func<Uri,CancellationToken,PublicProxyProbe> verify,IProgress<string> progress,CancellationToken token,bool singleBatch) {
+   var gate=new object();
+   int selected=0;
+   int[] batch=new int[0];
    var clock=System.Diagnostics.Stopwatch.StartNew();
    if(progress!=null)progress.Report(Summary());
    while(HasRemaining&&selected==0) {
     token.ThrowIfCancellationRequested();
-    batchStart=checkedCount;
-    int end=Math.Min(results.Length,batchStart+Parallelism);
-    PublicProxyCandidates.ProbeRange(candidates,batchStart,end,Parallelism,verify,token,(index,result)=>{
-     results[index]=result;
-     checkedCount++;
-     if(result.Responded)responded++;
-     if(result.Failure==null) {
-      passed++;
-      if(selected==0)selected=index+1;
-     }
-     if(progress!=null&&clock.ElapsedMilliseconds>=250) {
-      progress.Report(Summary());
-      clock.Restart();
+    int width=singleBatch?8:Parallelism;
+    batch=Enumerable.Range(0,results.Length).Where(index=>results[index]==null).Take(width).ToArray();
+    AutomaticAiRoute.RunProbeWave(batch.Length,width,token,(slot,attempt,found)=>{
+     int index=batch[slot];
+     var result=PublicProxyCandidates.ProbeCandidate(candidates[index],verify,attempt);
+     lock(gate) {
+      attempt.ThrowIfCancellationRequested();
+      results[index]=result;
+      scanned++;
+      if(result==PublicProxyProbe.AlreadyChecked)return;
+      checkedCount++;
+      if(result.Responded)responded++;
+      if(result.Failure==null) {
+       passed++;
+       if(selected==0)selected=index+1;
+       found();
+      }
+      if(progress!=null&&clock.ElapsedMilliseconds>=250) {
+       progress.Report(Summary());
+       clock.Restart();
+      }
      }
     });
+    if(singleBatch)break;
    }
    if(progress!=null)progress.Report(Summary());
-   return new PublicProxyScan(candidates,results,0,selected,batchStart);
+   return new PublicProxyScan(candidates,results,0,selected,batch);
   }
 
   string Summary() {
@@ -266,14 +306,18 @@ namespace DevProxyApp {
      !(b[0]==203 && b[1]==0 && b[2]==113);
   }
 
-  static string Probe(Uri candidate,string host,out bool responded) {
+  static string Probe(Uri candidate,string host,out bool responded,CancellationToken token) {
    responded=false;
+   token.ThrowIfCancellationRequested();
    try {
     using(var tcp=new TcpClient(AddressFamily.InterNetwork))
+    using(token.Register(tcp.Close))
     using(var deadline=new System.Threading.Timer(_=>tcp.Close(),null,6000,System.Threading.Timeout.Infinite)) {
      var pending=tcp.BeginConnect(IPAddress.Parse(candidate.Host),candidate.Port,null,null);
      using(var completed=pending.AsyncWaitHandle) {
-      if(!completed.WaitOne(2500))return "нет ответа TCP";
+      int signaled=WaitHandle.WaitAny(new[]{completed,token.WaitHandle},2500);
+      token.ThrowIfCancellationRequested();
+      if(signaled==WaitHandle.WaitTimeout)return "нет ответа TCP";
       tcp.EndConnect(pending);
      }
      using(var stream=tcp.GetStream()) {
@@ -311,13 +355,15 @@ namespace DevProxyApp {
    }
   }
 
-  static List<Uri> Download(string source) {
+  static List<Uri> Download(string source,CancellationToken token) {
+   token.ThrowIfCancellationRequested();
    var request=(HttpWebRequest)WebRequest.Create(source);
    request.AllowAutoRedirect=false;
    request.Timeout=7000;
    request.ReadWriteTimeout=3000;
    request.Proxy=null;
    var candidates=new List<Uri>();
+   using(token.Register(request.Abort))
    using(var response=(HttpWebResponse)request.GetResponse())
    using(var input=response.GetResponseStream())
    using(var body=new MemoryStream()) {
@@ -329,6 +375,7 @@ namespace DevProxyApp {
      if(body.Length+read>131072||watch.ElapsedMilliseconds>7000)throw new IOException("Превышен лимит загрузки списка.");
      body.Write(buffer,0,read);
     }
+    token.ThrowIfCancellationRequested();
     var seen=new HashSet<string>();
     foreach(string line in Encoding.ASCII.GetString(body.ToArray()).Split('\n')) {
      string value=line.Trim();
@@ -343,23 +390,52 @@ namespace DevProxyApp {
    return candidates;
   }
 
-  internal static List<Uri> LoadCandidates() {
-   List<Uri> candidates=null;
-   foreach(string source in new[]{Source,Mirror}) {
-    try {candidates=Download(source);break;}
-    catch(WebException error) {Logger.Log("[Public proxy] "+new Uri(source).Host+" download: "+error.Status);}
-    catch(IOException error) {Logger.Log("[Public proxy] "+new Uri(source).Host+" download: "+error.GetType().Name);}
-    catch(InvalidDataException) {Logger.Log("[Public proxy] "+new Uri(source).Host+" returned no valid addresses.");}
+  internal static List<Uri> LoadCandidates(CancellationToken token=default(CancellationToken),
+   Func<string,CancellationToken,List<Uri>> download=null) {
+   token.ThrowIfCancellationRequested();
+   var lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
+   var sourceToken=lifetime.Token;
+   var fetch=download??Download;
+   lifetime.CancelAfter(8500);
+   var tasks=Array.ConvertAll(new[]{Source,Mirror},source=>Task.Run(()=>LoadSource(source,fetch,sourceToken)));
+   var pending=new List<Task<List<Uri>>>(tasks);
+   try {
+    while(pending.Count>0) {
+     int ready=Task.WaitAny(pending.ToArray(),Timeout.Infinite,sourceToken);
+     var finished=pending[ready];
+     pending.RemoveAt(ready);
+     var candidates=finished.GetAwaiter().GetResult();
+     if(candidates!=null&&candidates.Count>0)return candidates;
+    }
+   } catch(OperationCanceledException) {
+    token.ThrowIfCancellationRequested();
+   } finally {
+    lifetime.Cancel();
+    Task.WhenAll(tasks).ContinueWith(finished=>{
+     if(finished.Exception!=null)Logger.Trace("[Public proxy] "+finished.Exception.GetBaseException().GetType().Name);
+     lifetime.Dispose();
+    },TaskScheduler.Default);
    }
-   if(candidates==null)throw new IOException("Список ProxyScrape недоступен через GitHub и jsDelivr.");
-   return candidates;
+   token.ThrowIfCancellationRequested();
+   throw new IOException("Список ProxyScrape недоступен через GitHub и jsDelivr.");
   }
 
-  internal static PublicProxyScan Scan(IList<Uri> candidates,int offset,Func<Uri,PublicProxyProbe> verify,IProgress<PublicProxyScan> progress) {
+  static List<Uri> LoadSource(string source,Func<string,CancellationToken,List<Uri>> download,CancellationToken token) {
+   try {return download(source,token);}
+   catch(WebException error) {
+    if(!token.IsCancellationRequested)Logger.Log("[Public proxy] "+new Uri(source).Host+" download: "+error.Status);
+   }
+   catch(IOException error) {Logger.Log("[Public proxy] "+new Uri(source).Host+" download: "+error.GetType().Name);}
+   catch(InvalidDataException) {Logger.Log("[Public proxy] "+new Uri(source).Host+" returned no valid addresses.");}
+   return null;
+  }
+
+  internal static PublicProxyScan Scan(IList<Uri> candidates,int offset,Func<Uri,PublicProxyProbe> verify,
+   IProgress<PublicProxyScan> progress,CancellationToken token) {
    var results=new PublicProxyProbe[Math.Min(candidates.Count-offset,BatchSize)];
    int selected=0;
    if(progress!=null)progress.Report(new PublicProxyScan(candidates,results,offset,selected));
-   ProbeRange(candidates,offset,offset+results.Length,4,verify,CancellationToken.None,(index,result)=>{
+   ProbeRange(candidates,offset,offset+results.Length,4,verify,token,(index,result)=>{
     results[index-offset]=result;
     if(result.Failure==null&&selected==0)selected=index+1;
     if(progress!=null)progress.Report(new PublicProxyScan(candidates,results,offset,selected));
@@ -371,37 +447,42 @@ namespace DevProxyApp {
    CancellationToken token,Action<int,PublicProxyProbe> record) {
    var gate=new object();
    Parallel.For(start,end,new ParallelOptions{MaxDegreeOfParallelism=parallelism,CancellationToken=token},index=>{
-    PublicProxyProbe result;
-    try {result=verify(candidates[index]);}
-    catch(TimeoutException) {result=new PublicProxyProbe(false,"истёк тайм-аут");}
-    catch(SocketException error) {result=new PublicProxyProbe(false,NetworkFailure(error));}
-    catch(IOException) {result=new PublicProxyProbe(false,"соединение оборвалось");}
-    catch(AuthenticationException) {result=new PublicProxyProbe(false,"TLS не подтверждён");}
+    var result=ProbeCandidate(candidates[index],(candidate,attempt)=>verify(candidate),token);
+    token.ThrowIfCancellationRequested();
     lock(gate)record(index,result);
    });
   }
 
-  static PublicProxyScan ScanManualBatch(Func<Uri,PublicProxyProbe> verify,IProgress<PublicProxyScan> progress) {
-   var candidates=LoadCandidates();
-   uint batch=unchecked((uint)(System.Threading.Interlocked.Increment(ref _batch)-1));
-   int groups=(candidates.Count+BatchSize-1)/BatchSize;
-   return Scan(candidates,(int)(batch%(uint)groups)*BatchSize,verify,progress);
+  internal static PublicProxyProbe ProbeCandidate(Uri candidate,Func<Uri,CancellationToken,PublicProxyProbe> verify,CancellationToken token) {
+   try {return verify(candidate,token);}
+   catch(TimeoutException) {return new PublicProxyProbe(false,"истёк тайм-аут");}
+   catch(SocketException error) {return new PublicProxyProbe(false,NetworkFailure(error));}
+   catch(IOException) {return new PublicProxyProbe(false,"соединение оборвалось");}
+   catch(AuthenticationException) {return new PublicProxyProbe(false,"TLS не подтверждён");}
   }
 
-  internal static PublicProxyScan Find(bool requireGemini,IProgress<PublicProxyScan> progress) {
+  static PublicProxyScan ScanManualBatch(Func<Uri,PublicProxyProbe> verify,IProgress<PublicProxyScan> progress,CancellationToken token) {
+   var candidates=LoadCandidates(token);
+   uint batch=unchecked((uint)(System.Threading.Interlocked.Increment(ref _batch)-1));
+   int groups=(candidates.Count+BatchSize-1)/BatchSize;
+   return Scan(candidates,(int)(batch%(uint)groups)*BatchSize,verify,progress,token);
+  }
+
+  internal static PublicProxyScan Find(bool requireGemini,IProgress<PublicProxyScan> progress,CancellationToken token) {
    string[] hosts=requireGemini?new[]{GeminiHost}:OtherHosts;
    return ScanManualBatch(candidate=>{
     var failures=new List<string>(hosts.Length);
     bool responded=false;
     foreach(string host in hosts) {
      bool answered;
-     string failure=Probe(candidate,host,out answered);
+     string failure=Probe(candidate,host,out answered,token);
+     token.ThrowIfCancellationRequested();
      responded|=answered;
      if(failure==null)return new PublicProxyProbe(true,null);
      failures.Add(host+" · "+failure);
     }
     return new PublicProxyProbe(responded,string.Join(" / ",failures));
-   },progress);
+   },progress,token);
   }
 
  }

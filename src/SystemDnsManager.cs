@@ -48,8 +48,25 @@ namespace DevProxyApp
         public SystemDnsRequest() { KeepExternalChanges = true; ReplaceActiveSetup = true; }
         public SystemDnsAdapter[] Adapters { get; set; }
     }
+    internal sealed class SystemDnsOperationUnconfirmedException : IOException {
+        internal SystemDnsOperationUnconfirmedException(string message,Exception inner=null):base(message,inner) {}
+    }
     public static class SystemDnsManager
     {
+        private static readonly object HelperLock = new object();
+        private static bool startingHelper;
+        private static Process pendingHelper;
+
+        internal static bool HelperInProgress() {
+            lock(HelperLock) {
+                if(startingHelper)return true;
+                if(pendingHelper==null)return false;
+                if(!pendingHelper.HasExited)return true;
+                pendingHelper.Dispose();
+                pendingHelper=null;
+                return false;
+            }
+        }
         public static string StoreRoot { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DevProxy-SystemDns"); } }
         public static List<SystemDnsAdapter> Adapters() {
             var result = new List<SystemDnsAdapter>();
@@ -282,14 +299,40 @@ namespace DevProxyApp
             bool elevated = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
             var psi = HelperStart(request, typeof(SystemDnsManager).Assembly.Location, elevated);
             if (!File.Exists(psi.FileName)) throw new FileNotFoundException("Не найден файл программы для запуска помощника DNS.");
-            using (var process = Process.Start(psi)) {
-                if(!process.WaitForExit(120000))throw new IOException("Помощник DNS не завершился за две минуты. Журнал сохранён; помощник не остановлен принудительно. Дождитесь его завершения перед повтором.");
+            lock(HelperLock) {
+                if(HelperInProgress())throw new SystemDnsOperationUnconfirmedException("Предыдущая операция DNS ещё выполняется.");
+                startingHelper=true;
+            }
+            Process process=null;
+            bool exited=false;
+            try {
+                process=Process.Start(psi);
+                if(process==null)throw new SystemDnsOperationUnconfirmedException("Не удалось получить состояние помощника DNS.");
+                exited=process.WaitForExit(120000);
+                if(!exited)throw new SystemDnsOperationUnconfirmedException("Помощник DNS ещё работает. Проверьте его результат в разделе «DNS и сброс» перед повтором.");
                 string resultPath = Path.Combine(StoreRoot, "jobs", request.JobId + ".json");
-                if (!File.Exists(resultPath)) throw new InvalidOperationException("Помощник DNS завершился без отчёта (код " + process.ExitCode + "). Настройка не подтверждена.");
-                var result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadStoredText(resultPath));
-                string message = Convert.ToString(result["Message"]);
-                if (process.ExitCode != 0 || !Convert.ToBoolean(result["Success"])) throw new InvalidOperationException(Friendly(message));
+                Dictionary<string,object> result;
+                try {
+                    result=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(ReadStoredText(resultPath));
+                } catch(Exception error) {
+                    if(!(error is IOException)&&!(error is UnauthorizedAccessException)&&!(error is ArgumentException)&&!(error is InvalidOperationException))throw;
+                    throw new SystemDnsOperationUnconfirmedException("Отчёт помощника DNS недоступен. Проверьте состояние DNS.",error);
+                }
+                object status, details;
+                if(result==null||!result.TryGetValue("Success",out status)||!(status is bool)||
+                   !result.TryGetValue("Message",out details)||!(details is string))
+                    throw new SystemDnsOperationUnconfirmedException("Получен неполный отчёт помощника. Проверьте состояние DNS.");
+                string message=(string)details;
+                if(message.Contains("Rollback incomplete:")||(bool)status!=(process.ExitCode==0))
+                    throw new SystemDnsOperationUnconfirmedException(Friendly(message));
+                if(!(bool)status)throw new InvalidOperationException(Friendly(message));
                 return Friendly(message);
+            } finally {
+                lock(HelperLock) {
+                    if(process!=null&&!exited)pendingHelper=process;
+                    else if(process!=null)process.Dispose();
+                    startingHelper=false;
+                }
             }
         }
         public static string Friendly(string text) {

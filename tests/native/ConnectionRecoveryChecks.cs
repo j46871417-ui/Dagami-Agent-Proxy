@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Threading;
 using System.Web.Script.Serialization;
 using DevProxyApp;
 
@@ -16,7 +17,52 @@ class ConnectionRecoveryChecks {
    typeof(ConfigManager).GetField(item[0],Private).SetValue(config,item[1]);
   return config;
  }
- static int Main(){
+ static void CheckAntigravityLaunch(string root,ConfigManager config,object route){
+  typeof(ConfigManager).GetMethod("SaveAntigravityLaunchRoute",Private).Invoke(config,new[]{route});
+  config.UseProxy=true;config.LastProxy="";config.UseDagamiDns=false;config.PrepareAntigravityClient=false;
+  string fixture=Path.Combine(root,"launch-fixture");Directory.CreateDirectory(fixture);
+  string executable=Path.Combine(fixture,"Antigravity.exe"), output=Path.Combine(fixture,"launch.txt");
+  File.Copy(typeof(ConnectionRecoveryChecks).Assembly.Location,executable);
+  File.Copy(typeof(MainForm).Assembly.Location,Path.Combine(fixture,"DagamiAgentProxy.exe"));
+  string settings=Path.Combine(fixture,"settings.json");
+  const string original="{\"http.proxy\":\"http://127.0.0.1:53200\"}";
+  File.WriteAllText(settings,original);File.WriteAllText(settings+".devproxy.bak","{}");
+  var instance=typeof(ConfigManager).GetField("instance",BindingFlags.Static|BindingFlags.NonPublic);
+  var log=typeof(Logger).GetField("_logFilePath",BindingFlags.Static|BindingFlags.NonPublic);
+  object previous=instance.GetValue(null);
+  log.SetValue(null,Path.Combine(root,"fixture.log"));
+  instance.SetValue(null,config);
+  try {
+   using(var form=new MainForm(preview:true)){
+    var sessions=(Dictionary<string,NativeSession>)typeof(MainForm).GetField("_nativeSessions",Private).GetValue(form);
+    try {
+     var launch=typeof(MainForm).GetMethod("LaunchTarget",Private,null,
+      new[]{typeof(AppTarget),typeof(string),typeof(string),typeof(string).MakeByRefType()},null);
+     var target=new AppTarget{Id="fixture-antigravity",DisplayName="Antigravity",ExePath=executable,ConfigPath=settings};
+     object[] arguments={target,"--fixture-antigravity-route \""+output+"\"",fixture,null};
+     Assert((bool)launch.Invoke(form,arguments),"Managed Antigravity launch failed: "+arguments[3]);
+     Assert(SpinWait.SpinUntil(()=>File.Exists(output),9000),"The launched Antigravity fixture did not report its proxy");
+     var session=sessions[target.Id];
+     var endpoint="http://127.0.0.1:"+session.PrivateBridge.BoundPort;
+     string[] details=File.ReadAllLines(output);
+     Assert(details[0]==endpoint&&details[1]==endpoint,"The launched process received a different bridge");
+     Assert(File.ReadAllText(settings)==original,"An isolated launch modified persistent application settings");
+     Assert(ReferenceEquals(typeof(NativeSession).GetField("ModelBridge",Private).GetValue(session),session.PrivateBridge),
+      "Model diagnostics do not observe the isolated bridge");
+    } finally {
+     foreach(var session in sessions.Values)session.Dispose();
+     sessions.Clear();
+    }
+   }
+  } finally {instance.SetValue(null,previous);}
+ }
+ [STAThread]
+ static int Main(string[] args){
+  if(args.Length>=2&&args[0]=="--fixture-antigravity-route"){
+   File.WriteAllLines(args[1]+".tmp",new[]{Environment.GetEnvironmentVariable("HTTPS_PROXY"),
+    Environment.GetEnvironmentVariable("AG_LS_PROXY")});
+   File.Move(args[1]+".tmp",args[1]);Thread.Sleep(15000);return 0;
+  }
   string root=Path.Combine(Path.GetTempPath(),"Dagami-recovery-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
   try {
    var invalidConfig=Config(Path.Combine(root,"invalidConfig"));
@@ -41,6 +87,104 @@ class ConnectionRecoveryChecks {
     Assert(copy.SelectedProxyMode==mode&&copy.SelectedProxyAddress==selection.SelectedProxyAddress&&copy.SavedProxyRequireGemini,"Selected mode and options were not persisted");
     Assert(!File.ReadAllText(Path.Combine(root,"selection","config.json")).Contains("fixture-password"),"Selected proxy credentials were stored in plaintext");
    }
+   var reserveConfig=Config(Path.Combine(root,"reserve"));
+   const string primaryProxy="https://primary.example:443",reserveProxy="https://user:secret-reserve-password@reserve.example:443";
+   var configureReserve=typeof(ConfigManager).GetMethod("SaveAutomaticHttpsReserve",Private);
+   typeof(ConfigManager).GetMethod("SelectCustomRoute",Private).Invoke(reserveConfig,new object[]{primaryProxy});
+   bool invalidReserve=false;
+   try{configureReserve.Invoke(reserveConfig,new object[]{"http://reserve.example:80",true});}
+   catch(TargetInvocationException error){invalidReserve=error.InnerException is ArgumentException;}
+   Assert(invalidReserve,"An unencrypted reserve was accepted");
+   configureReserve.Invoke(reserveConfig,new object[]{reserveProxy,true});
+   var assembly=typeof(ConfigManager).Assembly;
+   var aiRoute=assembly.GetType("DevProxyApp.AiRoute");
+   var record=Activator.CreateInstance(aiRoute,Private,null,new object[]{"Reserve",reserveProxy,null,false},null);
+   assembly.GetType("DevProxyApp.AutomaticAiRoute").GetMethod("SaveProfile",BindingFlags.Static|BindingFlags.NonPublic)
+    .Invoke(null,new object[]{reserveConfig,record,"Codex"});
+   var reserveCopy=Config(Path.Combine(root,"reserve"));reserveCopy.Load();
+   Assert((bool)typeof(ConfigManager).GetProperty("AutomaticHttpsFailover",Private).GetValue(reserveCopy,null),
+    "Opt-in for HTTPS failover did not persist");
+   var verified=typeof(ConfigManager).GetMethod("VerifiedAiRoute",Private);
+   var codex=verified.Invoke(reserveCopy,new object[]{"Codex"});
+   Assert(codex!=null&&(string)aiRoute.GetField("Proxy",Private).GetValue(codex)==reserveProxy&&
+    verified.Invoke(reserveCopy,new object[]{"Gemini"})==null,"Verified route history was lost or shared across services");
+   Assert(reserveCopy.EffectiveProxy==reserveProxy&&reserveCopy.SelectedProxyAddress==primaryProxy&&
+    reserveCopy.SavedCustomProxy==primaryProxy,"Activating the HTTPS reserve overwrote the primary proxy");
+   Assert(!File.ReadAllText(Path.Combine(root,"reserve","config.json")).Contains("secret-reserve-password"),
+    "HTTPS reserve credentials leaked to the settings file");
+   var appSettings=Config(Path.Combine(root,"app-route"));
+   appSettings.UseProxy=true;
+   appSettings.LastProxy=primaryProxy;
+   appSettings.UseDagamiDns=true;
+   appSettings.DnsHost="dns.dagami.ru";
+   var isolated=Activator.CreateInstance(aiRoute,Private,null,new object[]{"App",reserveProxy,null,false},null);
+   var profileFlag=aiRoute.GetProperty("ProfileDns",Private);
+   typeof(ConfigManager).GetMethod("SaveAntigravityLaunchRoute",Private).Invoke(appSettings,new[]{isolated});
+   var appCopy=Config(Path.Combine(root,"app-route"));appCopy.Load();
+   var appRouteGetter=typeof(ConfigManager).GetMethod("AntigravityLaunchRoute",Private);
+   var savedApp=appRouteGetter.Invoke(appCopy,null);
+   Assert(savedApp!=null&&(string)aiRoute.GetField("Proxy",Private).GetValue(savedApp)==reserveProxy&&
+    (bool)profileFlag.GetValue(savedApp,null)==false&&appCopy.EffectiveProxy==primaryProxy&&
+    appCopy.UseDagamiDns&&appCopy.DnsHost=="dns.dagami.ru","Saving an Antigravity route changed or failed to preserve the shared connection");
+   Assert(!File.ReadAllText(Path.Combine(root,"app-route","config.json")).Contains("secret-reserve-password"),
+    "Antigravity proxy credentials were stored in plaintext");
+   appCopy.LastProxy="";appCopy.UseDagamiDns=false;
+   var launchReady=typeof(MainForm).GetMethod("HasLaunchConnection",BindingFlags.Static|BindingFlags.NonPublic);
+   Assert((bool)launchReady.Invoke(null,new object[]{new AppTarget{ExePath="Antigravity.exe"},appCopy})&&
+    !(bool)launchReady.Invoke(null,new object[]{new AppTarget{ExePath="another.exe"},appCopy}),
+    "An isolated route still depended on a shared proxy or appeared available for another app");
+   appCopy.LastProxy=primaryProxy;appCopy.UseDagamiDns=true;
+   typeof(ConfigManager).GetMethod("ClearAntigravityLaunchRoute",Private).Invoke(appCopy,null);
+   appCopy.Load();
+   Assert(appRouteGetter.Invoke(appCopy,null)==null&&appCopy.EffectiveProxy==primaryProxy&&appCopy.UseDagamiDns,
+    "Resetting the app route changed the shared connection or left a persisted override");
+   var direct=Activator.CreateInstance(aiRoute,Private,null,new object[]{"Direct",null,null,false},null);
+   profileFlag.SetValue(direct,false,null);
+   var startAppBridge=assembly.GetType("DevProxyApp.AutomaticAiRoute")
+    .GetMethod("StartAntigravityBridge",BindingFlags.Static|BindingFlags.NonPublic);
+   using(var sharedBridge=new LocalProxyBridge())
+   using(var appBridge=(LocalProxyBridge)startAppBridge.Invoke(null,new object[]{direct,CancellationToken.None})) {
+    Assert(sharedBridge.Start(0,"direct",null)&&appBridge!=null&&appBridge.BoundPort>0&&appBridge.BoundPort!=sharedBridge.BoundPort,
+     "The Antigravity route reused the port of the shared proxy");
+    using(var client=new System.Net.Sockets.TcpClient())client.Connect(System.Net.IPAddress.Loopback,appBridge.BoundPort);
+   }
+   CheckAntigravityLaunch(root,appCopy,direct);
+   configureReserve.Invoke(reserveCopy,new object[]{null,false});
+   reserveCopy.Load();
+   Assert(reserveCopy.EffectiveProxy==reserveProxy&&reserveCopy.SavedCustomProxy==primaryProxy,
+    "Removing the configured reserve altered the active connection or primary address");
+   var external=Config(Path.Combine(root,"external"));
+   var selectExternal=typeof(ConfigManager).GetMethod("SaveExternalProfile",Private);
+   var savedExternal=typeof(ConfigManager).GetMethod("SavedExternalProfile",Private);
+   var profileDns=typeof(ConfigManager).GetMethod("UsesProfileDns",Private);
+   const string local="socks5://fixture-user:external-secret@127.0.0.1:1080";
+   const string doh="https://dns.example.invalid/dns-query",dot="tls://resolver.example.invalid:853";
+   selectExternal.Invoke(external,new object[]{"shadowsocks",local,doh,53200});
+   selectExternal.Invoke(external,new object[]{"hysteria",local,dot,53200});
+   var externalCopy=Config(Path.Combine(root,"external"));externalCopy.Load();
+   var shadowsocks=savedExternal.Invoke(externalCopy,new object[]{"shadowsocks"});
+   var hysteria=savedExternal.Invoke(externalCopy,new object[]{"hysteria"});
+   var dnsField=shadowsocks.GetType().GetField("Dns",Private);
+   Assert((string)dnsField.GetValue(shadowsocks)==doh&&(string)dnsField.GetValue(hysteria)==dot,
+    "Profiles using the same port did not keep separate DNS settings");
+   Assert((bool)profileDns.Invoke(externalCopy,new object[]{local,dot})&&
+    !(bool)profileDns.Invoke(externalCopy,new object[]{local,doh}),"The selected client's DNS policy was not restored");
+   Assert(!File.ReadAllText(Path.Combine(root,"external","config.json")).Contains("external-secret"),
+    "External proxy credentials were stored in plaintext");
+   foreach(string address in new[]{"http://remote.example.invalid:8080","http://127.0.0.1:53200"}) {
+    bool rejected=false;
+    try{selectExternal.Invoke(externalCopy,new object[]{"http",address,null,53200});}
+    catch(TargetInvocationException error){rejected=error.InnerException is ArgumentException;}
+    Assert(rejected,"External port probe accepted a remote endpoint or the Dagami bridge");
+   }
+   var portCheck=typeof(ConfigManager).Assembly.GetType("DevProxyApp.ApplicationRuntime")
+    .GetMethod("ExternalPortOpen",BindingFlags.Static|BindingFlags.NonPublic);
+   var listener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
+   listener.Start();
+   string localEndpoint="http://127.0.0.1:"+((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+   try{Assert((bool)portCheck.Invoke(null,new object[]{localEndpoint}),"A listening external port was reported closed");}
+   finally{listener.Stop();}
+   Assert(!(bool)portCheck.Invoke(null,new object[]{localEndpoint}),"A closed external port was reported open");
    int probeCalls=0;
    var route=ConnectionDiagnostics.Check(12345,port=>{probeCalls++;Assert(port==12345,"Probe did not use selected bridge");return "HTTP 401 expected without token";});
    Assert(route.Available&&route.Status==401&&probeCalls==1,"Effective Smart DNS/VPN route rejected because no upstream was tested");

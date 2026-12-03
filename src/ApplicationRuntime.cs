@@ -1,11 +1,78 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 
 namespace DevProxyApp
 {
+    internal sealed class ExternalClientPreset
+    {
+        internal readonly string Id, Label, Address;
+        internal ExternalClientPreset(string id,string label,string address) { Id=id; Label=label; Address=address; }
+        public override string ToString() { return Label; }
+    }
+
+    internal sealed class ExternalConnectionProfile
+    {
+        internal readonly string Proxy, Dns;
+        internal ExternalConnectionProfile(string proxy,string dns) { Proxy=proxy; Dns=dns; }
+    }
+
     internal static class ApplicationRuntime
     {
+        internal static readonly ExternalClientPreset[] ExternalClients={
+            new ExternalClientPreset("vpn","Системный VPN / TUN","direct"),
+            new ExternalClientPreset("http","Локальный HTTP-прокси","http://127.0.0.1:8080"),
+            new ExternalClientPreset("socks","Локальный SOCKS5-прокси","socks5://127.0.0.1:1080"),
+            new ExternalClientPreset("v2rayn","v2rayN / Xray","http://127.0.0.1:10809"),
+            new ExternalClientPreset("clash","Clash / sing-box","http://127.0.0.1:7890"),
+            new ExternalClientPreset("nekobox","NekoBox / Nekoray","http://127.0.0.1:2080"),
+            new ExternalClientPreset("shadowsocks","Shadowsocks (внешний клиент)","socks5://127.0.0.1:1080"),
+            new ExternalClientPreset("hysteria","Hysteria 2 (внешний клиент)","socks5://127.0.0.1:1080")
+        };
+
+        internal static ExternalConnectionProfile ExternalProfile(string client,string address,string dns,int bridgePort)
+        {
+            if(!Array.Exists(ExternalClients,item=>item.Id==client))throw new ArgumentException("Выберите внешний клиент.");
+            string proxy="direct";
+            if(client!="vpn") {
+                proxy=NormalizeCustomProxy(address,bridgePort);
+                Uri uri; IPAddress ip;
+                if(!UpstreamProxyDiagnostics.TryParse(proxy,out uri)||
+                   !IPAddress.TryParse(uri.IdnHost.Trim('[',']'),out ip)||!IPAddress.IsLoopback(ip))
+                    throw new ArgumentException("Укажите HTTP- или SOCKS-адрес на 127.0.0.1 либо [::1] и порт внешнего клиента.");
+            }
+            string spec=(dns??"").Trim();
+            if(spec.Length!=0) {
+                Uri url;
+                if(spec.Length>1024||!Uri.TryCreate(spec,UriKind.Absolute,out url)||
+                   (url.Scheme!="https"&&url.Scheme!="tls")||string.IsNullOrEmpty(url.Host)||url.UserInfo.Length!=0||url.Port==0)
+                    throw new ArgumentException("Укажите URL DoH (https://…) или DoT (tls://…).");
+                if(url.Fragment.Length>1)foreach(string addressPart in url.Fragment.Substring(1).Split(',')) {
+                    IPAddress bootstrap;
+                    if(!IPAddress.TryParse(addressPart,out bootstrap))throw new ArgumentException("В части после # нужны IP-адреса DNS-сервера.");
+                }
+            }
+            return new ExternalConnectionProfile(proxy,spec.Length==0?null:spec);
+        }
+
+        internal static bool ExternalPortOpen(string proxy) {
+            Uri endpoint; IPAddress address;
+            if(!UpstreamProxyDiagnostics.TryParse(proxy,out endpoint)||
+               !IPAddress.TryParse(endpoint.IdnHost.Trim('[',']'),out address)||!IPAddress.IsLoopback(address))return false;
+            using(var socket=new TcpClient(address.AddressFamily)) {
+                try {
+                    var pending=socket.BeginConnect(address,endpoint.Port,null,null);
+                    using(var ready=pending.AsyncWaitHandle) {
+                        if(!ready.WaitOne(1000))return false;
+                        socket.EndConnect(pending);
+                        return true;
+                    }
+                } catch(SocketException) { return false; }
+            }
+        }
+
         internal static AppTarget Register(ConfigManager config,string executable,string label)
         {
             string path=Path.GetFullPath(executable);

@@ -15,8 +15,9 @@ namespace DevProxyApp {
   Func<int,int> _measureConnectionCard;
   FluentButton _managedRouteAction, _windowsProxyAction;
   FluentButton _autoAiRouteButton;
-  CancellationTokenSource _autoAiSearchCancellation;
-  ComboBox _autoAiService;
+  CancellationTokenSource _autoAiSearchCancellation,_publicProxySearchCancellation;
+  bool _stopPublicProxySearch;
+  ComboBox _autoAiService,_autoAiDuration;
   CheckBox _autoAiPublic;
   LinkLabel _autoAiStatus;
   string _autoAiDetails;
@@ -111,7 +112,9 @@ namespace DevProxyApp {
    AddNativeButton(manualActions,"Включить прокси Windows",ToggleWindowsProxy);
    _windowsProxyAction=(FluentButton)_nativeButtons[_nativeButtons.Count-1];
    _windowsProxyAction.Name="WindowsProxyToggle";
-   AddNativeButton(manualActions,"Установить расширение",PrepareBrowserExtension);
+   AddNativeButton(manualActions,"Внешний VPN / прокси",ConfigureExternalClient).Name="ExternalClientProfileButton";
+   AddNativeButton(manualActions,"Резервный HTTPS-прокси",ConfigureAutomaticHttpsReserve);
+    AddNativeButton(manualActions,"Установить расширение",PrepareBrowserExtension);
    var modes=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true,Margin=Padding.Empty};
    _ownProxyMode=new RadioButton{Text="Свой / прямой",AutoSize=true,ForeColor=FluentTheme.Text};
    _keyProxyMode=new RadioButton{Text="По ключу Dagami",AutoSize=true,ForeColor=FluentTheme.Text};
@@ -181,7 +184,8 @@ namespace DevProxyApp {
 
   Control BuildAutomaticAiControls() {
    var row=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,BackColor=Color.Transparent,Margin=Padding.Empty};
-   var action=_autoAiRouteButton=AddNativeButton(row,"Подобрать подключение",FindAutomaticAiRoute);
+   var action=_autoAiRouteButton=AddNativeButton(row,"Подобрать подключение",FindAutomaticAiRoute,
+    ()=>_autoAiSearchCancellation!=null);
    action.Name="AutomaticAiRouteButton";
    action.Primary=true;
    var bold=new Font(Font,FontStyle.Bold);
@@ -193,10 +197,17 @@ namespace DevProxyApp {
    _autoAiService.SelectedIndex=0;
    PreventAccidentalScroll(_autoAiService);
    row.Controls.Add(_autoAiService);
-   _autoAiPublic=new CheckBox{Name="AutomaticAiAllowPublic",Text="Публичные прокси",AutoSize=true,Checked=true,
+   _autoAiPublic=new CheckBox{Name="AutomaticAiAllowPublic",Text="Публичные прокси",AutoSize=true,
     ForeColor=Color.FromArgb(233,240,255),BackColor=Color.Transparent,Margin=new Padding(0,8,0,0),
     AccessibleDescription="Если другие маршруты не подходят, проверить сторонние прокси из открытого списка."};
    row.Controls.Add(_autoAiPublic);
+   _autoAiDuration=new ComboBox{Name="AutomaticAiSearchDuration",DropDownStyle=ComboBoxStyle.DropDownList,Width=74,
+    Margin=new Padding(6,5,0,0),AccessibleName="Лимит времени подбора",
+    AccessibleDescription="60 секунд для обычного поиска или 120 секунд для расширенного."};
+   _autoAiDuration.Items.AddRange(new object[]{(AutomaticAiRoute.SearchTimeout/1000)+" с",(AutomaticAiRoute.ExtendedSearchTimeout/1000)+" с"});
+   _autoAiDuration.SelectedIndex=0;
+   PreventAccidentalScroll(_autoAiDuration);
+   row.Controls.Add(_autoAiDuration);
    return row;
   }
 
@@ -296,8 +307,10 @@ namespace DevProxyApp {
    } catch {
     status = "Прокси Windows: статус недоступен";
    }
-   _windowsProxyAction.Text = enabled ? "Выключить прокси Windows" : "Включить прокси Windows";
-   _connectionRouteStatus.Text = routeState + "  ·  " + status;
+   _windowsProxyAction.Text = _publicProxySearchCancellation!=null ? "Отменить поиск" :
+     enabled ? "Выключить прокси Windows" : "Включить прокси Windows";
+   _connectionRouteStatus.Text = routeState + "  ·  " + status+
+    (_rescueBridge!=null&&_rescueBridge.IsHttpsReserveInUse?"  ·  Новые туннели через резерв":"");
   }
 
   bool _findingPublicProxy;
@@ -338,13 +351,163 @@ namespace DevProxyApp {
    }
   }
 
+  void ConfigureExternalClient() {
+   if(_preview||_nativeBusy||_findingPublicProxy||_routeChangeInProgress)return;
+   var config=ConfigManager.Instance;
+   using(var dialog=new Form{Text="Внешний VPN или прокси",StartPosition=FormStartPosition.CenterParent,
+    FormBorderStyle=FormBorderStyle.FixedDialog,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,
+    AutoScaleMode=AutoScaleMode.Font,ClientSize=new Size(490,315)}) {
+    var client=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Location=new Point(12,12),Width=466,AccessibleName="Внешний клиент"};
+    client.Items.AddRange(ApplicationRuntime.ExternalClients);
+    var addressLabel=new Label{AutoSize=true,Text="Локальный адрес внешнего клиента",Location=new Point(12,48)};
+    var address=new TextBox{MaxLength=2048,Location=new Point(12,72),Width=466,AccessibleName=addressLabel.Text};
+    var customDns=new CheckBox{Text="DoH / DoT для этого профиля",AutoSize=true,Location=new Point(12,106)};
+    var dns=new TextBox{MaxLength=1024,Location=new Point(12,132),Width=466,AccessibleName="Адрес DoH или DoT"};
+    var scope=new Label{Location=new Point(12,164),Size=new Size(466,50)};
+    var status=new Label{Location=new Point(12,219),Size=new Size(466,52)};
+    var test=new Button{Text="Проверить порт",AutoSize=true,Location=new Point(12,279)};
+    var https=new Button{Text="Проверить HTTPS",AutoSize=true,Location=new Point(122,279)};
+    var save=new Button{Text="Сохранить и выбрать",AutoSize=true,Location=new Point(249,279)};
+    var cancel=new Button{Text="Отмена",DialogResult=DialogResult.Cancel,Location=new Point(401,279)};
+    bool testing=false;
+    CancellationTokenSource checkLifetime=null;
+    dialog.FormClosed+=(sender,args)=>{if(checkLifetime!=null)checkLifetime.Cancel();};
+    Func<ExternalClientPreset> selected=()=> (ExternalClientPreset)client.SelectedItem;
+    Action refresh=()=>{
+     bool local=selected().Id!="vpn";
+     addressLabel.Enabled=address.Enabled=local&&!testing;
+     dns.Enabled=customDns.Checked&&!testing;
+     test.Enabled=local&&!testing;
+     https.Enabled=!testing;
+     scope.Text=customDns.Checked
+      ?(local?"Dagami запрашивает DNS через сеть Windows. HTTPS к выбранным сервисам идёт через внешний прокси по полученному IP.":
+       "Dagami отправляет DoH / DoT через сеть Windows для выбранных сервисов.")
+      :(local?"Имена для туннелей HTTPS разрешает внешний прокси.":"Подключение и DNS используют текущую сеть Windows / VPN.");
+    };
+    client.SelectedIndexChanged+=(s,e)=>{
+     var preset=selected();
+     var profile=config.SavedExternalProfile(preset.Id);
+     address.Text=profile==null?preset.Address:profile.Proxy;
+     address.UseSystemPasswordChar=address.Text.Contains("@");
+     dns.Text=profile==null?"":profile.Dns??"";
+     customDns.Checked=dns.Text.Length>0;
+     status.Text="";
+     refresh();
+    };
+    address.TextChanged+=(s,e)=>address.UseSystemPasswordChar=address.Text.Contains("@");
+    customDns.CheckedChanged+=(s,e)=>refresh();
+    Func<bool,System.Threading.Tasks.Task> check=async checkHttps=>{
+     ExternalConnectionProfile profile;
+     try {
+      if(checkHttps&&customDns.Checked&&string.IsNullOrWhiteSpace(dns.Text))throw new ArgumentException("Укажите адрес DoH или DoT.");
+      profile=ApplicationRuntime.ExternalProfile(selected().Id,address.Text,checkHttps&&customDns.Checked?dns.Text:null,_bridgePort);
+     } catch(ArgumentException error) {status.Text=error.Message;return;}
+     string service=_autoAiService.SelectedItem as string??"Gemini";
+     testing=true;client.Enabled=save.Enabled=customDns.Enabled=false;refresh();
+     status.Text=checkHttps?"Проверяем HTTPS для "+service+"…":"Проверяем локальный порт…";
+     try {
+      string result;
+      if(checkHttps)using(checkLifetime=new CancellationTokenSource(15000)) {
+       var token=checkLifetime.Token;
+       var elapsed=System.Diagnostics.Stopwatch.StartNew();
+       bool resolve=profile.Dns!=null;
+       var route=new AiRoute("Профиль внешнего клиента",profile.Proxy,profile.Dns);
+       string failure=await System.Threading.Tasks.Task.Run(()=>AutomaticAiRoute.Probe(route,service,token,resolve),token);
+       result=failure==null?service+" · HTTPS доступен · "+elapsed.ElapsedMilliseconds+" мс":BugReports.Clean(failure);
+      } else {
+       bool open=await System.Threading.Tasks.Task.Run(()=>ApplicationRuntime.ExternalPortOpen(profile.Proxy));
+       result=open?"Порт открыт.":"Порт недоступен. Проверьте внешний клиент и его адрес.";
+      }
+      if(!dialog.IsDisposed)status.Text=result;
+     } catch(OperationCanceledException) {
+      if(!dialog.IsDisposed)status.Text="Истёк лимит проверки HTTPS.";
+     } catch(Exception error) {
+      if(!dialog.IsDisposed)status.Text=BugReports.Clean(error.Message);
+     } finally {
+      checkLifetime=null;
+      if(!dialog.IsDisposed){testing=false;client.Enabled=save.Enabled=customDns.Enabled=true;refresh();}
+     }
+    };
+    test.Click+=async (s,e)=>await check(false);
+    https.Click+=async (s,e)=>await check(true);
+    save.Click+=(s,e)=>{
+     try {
+      if(customDns.Checked&&string.IsNullOrWhiteSpace(dns.Text))throw new ArgumentException("Укажите адрес DoH или DoT.");
+      config.SaveExternalProfile(selected().Id,address.Text,customDns.Checked?dns.Text:null,_bridgePort);
+      dialog.DialogResult=DialogResult.OK;
+     } catch(ArgumentException error) {status.Text=error.Message;}
+     catch(IOException error) {status.Text=error.Message;}
+    };
+    dialog.Controls.AddRange(new Control[]{client,addressLabel,address,customDns,dns,scope,status,test,https,save,cancel});
+    dialog.AcceptButton=save;dialog.CancelButton=cancel;
+    int index=Array.FindIndex(ApplicationRuntime.ExternalClients,preset=>preset.Id==config.SelectedExternalClient);
+    client.SelectedIndex=Math.Max(index,0);
+    if(dialog.ShowDialog(this)==DialogResult.OK) {
+     SyncProxyModeSelection();
+     _connectionFeedback.Text="Профиль выбран. Нажмите «Включить прокси Windows», чтобы применить маршрут.";
+    }
+   }
+  }
+
+  void RefreshRuntimeReserve() {
+   if(_rescueBridge!=null&&_rescueAiRoute!=null)
+    _rescueBridge.ConfigureHttpsReserve(ConfigManager.Instance.HttpsReserveFor(_rescueAiRoute.Proxy,_rescueAiRoute.PublicProxy));
+  }
+
+  void ConfigureAutomaticHttpsReserve() {
+   if(_preview||_nativeBusy||_findingPublicProxy||_routeChangeInProgress)return;
+   var config=ConfigManager.Instance;
+   using(var dialog=new Form{Text="Резервный HTTPS-прокси",StartPosition=FormStartPosition.CenterParent,
+    FormBorderStyle=FormBorderStyle.FixedDialog,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,
+    AutoScaleMode=AutoScaleMode.Font,ClientSize=new Size(460,162)}) {
+    var label=new Label{AutoSize=true,Text="Адрес HTTPS-прокси для автоподбора",Location=new Point(12,12)};
+    var address=new TextBox{Text=config.AutomaticHttpsReserve??"",UseSystemPasswordChar=true,MaxLength=2048,
+     Location=new Point(12,37),Width=436,AccessibleName=label.Text};
+    var show=new CheckBox{Text="Показать адрес",AutoSize=true,Location=new Point(12,66)};
+    show.CheckedChanged+=(s,e)=>address.UseSystemPasswordChar=!show.Checked;
+    var failover=new CheckBox{Text="Переключать новые HTTPS-соединения при сбоях",AutoSize=true,
+     Checked=config.AutomaticHttpsFailover,Location=new Point(12,95)};
+    var hint=new Label{AutoSize=true,Text="Пустое поле удаляет резерв.",Location=new Point(12,134)};
+    var save=new Button{Text="Сохранить",AutoSize=true,Location=new Point(274,126)};
+    var cancel=new Button{Text="Отмена",DialogResult=DialogResult.Cancel,Location=new Point(371,126)};
+    save.Click+=(s,e)=>{
+     try {
+      string proxy=string.IsNullOrWhiteSpace(address.Text)?null:
+       ApplicationRuntime.NormalizeCustomProxy(address.Text,_bridgePort);
+      config.SaveAutomaticHttpsReserve(proxy,failover.Checked);
+      dialog.DialogResult=DialogResult.OK;
+     } catch(ArgumentException error) {
+      MessageBox.Show(dialog,error.Message,dialog.Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+     } catch(IOException error) {
+      MessageBox.Show(dialog,error.Message,dialog.Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+     }
+    };
+    dialog.Controls.AddRange(new Control[]{label,address,show,failover,hint,save,cancel});
+    dialog.AcceptButton=save;dialog.CancelButton=cancel;dialog.ActiveControl=address;
+    if(dialog.ShowDialog(this)==DialogResult.OK) {
+     RefreshRuntimeReserve();
+     _connectionFeedback.Text=config.AutomaticHttpsReserve==null?"Резервный HTTPS-прокси удалён.":
+      config.AutomaticHttpsFailover?"HTTPS-резерв включён для новых туннелей при сетевых сбоях.":
+      "Резервный HTTPS-прокси сохранён для автоподбора.";
+    }
+   }
+  }
+
   string ManualProxyAddress() {
    return string.IsNullOrWhiteSpace(_proxyBox.Text)?"direct":ApplicationRuntime.NormalizeCustomProxy(_proxyBox.Text,_bridgePort);
   }
 
   async void ToggleWindowsProxy() {
+   if(_publicProxySearchCancellation!=null){
+    _stopPublicProxySearch=true;
+    _windowsProxyAction.Enabled=false;
+    _publicProxySearchCancellation.Cancel();
+    _connectionFeedback.Text="Отменяем поиск публичного прокси…";
+    return;
+   }
    if(_preview||_findingPublicProxy||_routeChangeInProgress||_nativeBusy||_updatePreparing)return;
    PublicProxyScan publicScan=null;
+   CancellationTokenSource publicSearch=null;
    bool showPublicProgress=false;
    try {
     if(WindowsSelectiveProxy.Disable()) {
@@ -359,16 +522,23 @@ namespace DevProxyApp {
     } else if(mode=="public") {
      _findingPublicProxy=true;
      SetNativeButtonsEnabled(false);
+     publicSearch=_publicProxySearchCancellation=new CancellationTokenSource(AutomaticAiRoute.SearchTimeout);
+     _stopPublicProxySearch=false;
+     _windowsProxyAction.Text="Отменить поиск";
+     _windowsProxyAction.Enabled=true;
      _requireGemini.Enabled=false;
      bool gemini=_requireGemini.Checked;
      _connectionFeedback.Text="Загружаем список публичных прокси…";
      showPublicProgress=true;
      var progress=new Progress<PublicProxyScan>(scan=>{
-      if(showPublicProgress&&!IsDisposed&&!Disposing&&!_exitRequested)
+      if(showPublicProgress&&!publicSearch.IsCancellationRequested&&!IsDisposed&&!Disposing&&!_exitRequested)
        _connectionFeedback.Text=scan.Details();
      });
-     publicScan=await System.Threading.Tasks.Task.Run(()=>PublicProxyCandidates.Find(gemini,progress));
+     publicScan=await System.Threading.Tasks.Task.Run(()=>PublicProxyCandidates.Find(gemini,progress,publicSearch.Token),publicSearch.Token);
      showPublicProgress=false;
+     publicSearch.Token.ThrowIfCancellationRequested();
+     _publicProxySearchCancellation=null;
+     _windowsProxyAction.Enabled=false;
      if(IsDisposed||Disposing||_exitRequested||_nativeBusy||_routeChangeInProgress)return;
      if(!_publicProxyMode.Checked||gemini!=_requireGemini.Checked) {
       _connectionFeedback.Text="Выбор прокси изменился. Сохраните его и повторите поиск.\r\n"+publicScan.Details();
@@ -386,9 +556,15 @@ namespace DevProxyApp {
       "\r\n"+publicScan.Details(enabled?publicScan.SelectedNumber:0);
     }
    } catch(Exception error) {
-    if(!IsDisposed&&!Disposing)_connectionFeedback.Text=BugReports.Clean(error.Message)+(publicScan==null?"":"\r\n"+publicScan.Details());
+    if(!IsDisposed&&!Disposing){
+     _connectionFeedback.Text=error is OperationCanceledException&&publicSearch!=null
+      ?(_stopPublicProxySearch?"Поиск публичного прокси отменён.":"Поиск публичного прокси завершён по лимиту времени.")
+      :BugReports.Clean(error.Message)+(publicScan==null?"":"\r\n"+publicScan.Details());
+    }
    } finally {
     showPublicProgress=false;
+    _publicProxySearchCancellation=null;
+    if(publicSearch!=null)publicSearch.Dispose();
     bool searching=_findingPublicProxy;
     _findingPublicProxy=false;
     if(!IsDisposed&&!Disposing) {
@@ -406,7 +582,11 @@ namespace DevProxyApp {
 
   bool EnableSelectedWindowsRoute(ConfigManager config,string proxy,string mode) {
    bool useWindowsProxy=!ApplicationRuntime.IsDirectProxyValue(proxy);
-   bool changed=!config.UseProxy||proxy!=config.LastProxy||config.UseDagamiDns||
+   var profile=config.SelectedExternalProfile(mode,proxy);
+    string dns=profile==null?null:profile.Dns;
+    bool scopedDns=dns!=null;
+    bool changed=!config.UseProxy||proxy!=config.LastProxy||config.UseDagamiDns!=scopedDns||
+        (scopedDns&&(!config.ActiveExternalDns||config.DnsHost!=dns))||
        config.PublicProxySelected!=(mode=="public")||((mode=="key"||mode=="paid")&&_managedBridgeRefreshNeeded);
    if(!changed&&_rescueBridge!=null&&_rescueBridge.ServesSelectivePac) {
     if(useWindowsProxy)WindowsSelectiveProxy.Enable(_bridgePort);
@@ -414,28 +594,35 @@ namespace DevProxyApp {
     if(!EnsureSessionsStoppedForRouteChange())return false;
     LocalProxyBridge candidate=new LocalProxyBridge();
     try {
-     if(!candidate.Start(0,proxy,null))throw new IOException("Не удалось запустить локальный мост для выбранного прокси.");
+     if(!candidate.StartProfile(0,proxy,dns,scopedDns))throw new IOException("Не удалось запустить локальный мост для выбранного прокси.");
      if(useWindowsProxy)WindowsSelectiveProxy.Enable(candidate.BoundPort);
      try {
       config.ChangeConnection(settings=>{
        settings.CustomProxy=mode=="custom"?proxy:config.SelectedProxyAddress;
        settings.LastProxy=proxy;
+        settings.ActiveAutomaticHttpsReserve=false;
        settings.PublicProxySelected=mode=="public";
        settings.UseProxy=true;
-       settings.UseDagamiDns=false;
-       settings.SetProxySelectionDraft(mode,settings.CustomProxy,_requireGemini.Checked);
+       settings.UseDagamiDns=scopedDns;
+        settings.ActiveExternalDns=scopedDns;
+        if(scopedDns)settings.DnsHost=dns;
+        settings.SetProxySelectionDraft(mode,settings.CustomProxy,_requireGemini.Checked);
       });
      } catch {if(useWindowsProxy)WindowsSelectiveProxy.Disable();throw;}
      var previous=_rescueBridge;
      _rescueBridge=candidate;
      _bridgePort=candidate.BoundPort;
-     candidate=null;
+      _rescueAiRoute=new AiRoute("Текущий маршрут",proxy,dns,mode=="public");
+      candidate=null;
      if(mode=="key"||mode=="paid")_managedBridgeRefreshNeeded=false;
      if(previous!=null)previous.Dispose();
     } finally {if(candidate!=null)candidate.Dispose();}
    }
-   SyncProxyModeSelection();
-   _connectionFeedback.Text=useWindowsProxy
+   RefreshRuntimeReserve();
+    SyncProxyModeSelection();
+    _dnsBox.Text=config.DnsHost;
+    SyncRouteCheckboxes();
+    _connectionFeedback.Text=useWindowsProxy
     ?"Выбранный прокси включён для запуска через Dagami и поддерживаемых приложений Windows. Оставьте Dagami запущенным."
     :"Выбран системный маршрут. Прокси Windows выключен.";
     return true;
@@ -443,9 +630,9 @@ namespace DevProxyApp {
 
   void FindAutomaticAiRoute() {
    if(_autoAiSearchCancellation!=null) {
-    _autoAiSearchCancellation.Cancel();
     _autoAiRouteButton.Enabled=false;
     AutomaticAiFeedback("Отменяем подбор подключения…");
+    _autoAiSearchCancellation.Cancel();
     return;
    }
    FindAutomaticAiRoute((string)_autoAiService.SelectedItem,null,null,explicitSearch:true);
@@ -459,9 +646,14 @@ namespace DevProxyApp {
   async void FindAutomaticAiRoute(string service,AiRoute refused,IEnumerable<IPAddress> refusedAddresses,
    NativeSession backgroundSession=null,AiRoute preferred=null,bool explicitSearch=false) {
    bool background=backgroundSession!=null;
+   bool antigravity=service=="Antigravity";
    if(_preview||_nativeBusy||_routeChangeInProgress||_updatePreparing)return;
    if(_findingPublicProxy) {
     AutomaticAiFeedback("Дождитесь окончания текущей проверки публичных прокси.");
+    return;
+   }
+   if(!antigravity&&SystemDnsManager.HelperInProgress()){
+    if(!background)AutomaticAiFeedback("Дождитесь результата предыдущей операции DNS.");
     return;
    }
    var cfg=ConfigManager.Instance;
@@ -472,7 +664,7 @@ namespace DevProxyApp {
    var snapshot=new AiRoute("Текущий маршрут",cfg.LastProxy,cfg.DnsHost,cfg.PublicProxySelected);
    string savedCustom=cfg.CustomProxy, dpiMode=cfg.DpiDesyncMode;
    bool useProxy=cfg.UseProxy, useDns=cfg.UseDagamiDns, obfuscation=cfg.DnsObfuscation;
-   bool antigravity=service=="Antigravity";
+   var appRoute=antigravity?cfg.AntigravityLaunchRoute():null;
    DateTime now=DateTime.UtcNow;
    bool recovering=antigravity&&(refused!=null||refusedAddresses!=null||_antigravityRoutes.HasRecentRejection(now));
    var avoided=antigravity?_antigravityRoutes.RefusedSmartDnsAddresses(now):null;
@@ -498,12 +690,19 @@ namespace DevProxyApp {
     } catch(ArgumentException) {currentValid=false;}
     catch(IOException) {currentValid=false;}
    }
+   if(useProxy&&cfg.ActiveAutomaticHttpsReserve&&configuredProxy!=cfg.AutomaticHttpsReserve)currentValid=false;
    var current=currentValid?new AiRoute("Текущий маршрут",configuredProxy,useDns?snapshot.Dns:null,snapshot.PublicProxy&&useProxy):null;
    string requestedDns=background?snapshot.Dns:dnsInput;
    string explicitMode=cfg.SelectedProxyMode;
    var decisions=new List<string>();
-   var searchCancellation=background?null:new CancellationTokenSource();
-   var token=searchCancellation==null?CancellationToken.None:searchCancellation.Token;
+   bool extended=!background&&_autoAiDuration.SelectedIndex==1;
+   int searchTimeout=background?AutomaticAiRoute.BackgroundSearchTimeout:
+    extended?AutomaticAiRoute.ExtendedSearchTimeout:AutomaticAiRoute.SearchTimeout;
+   var history=new AiRouteSearchHistory();
+   var searchCancellation=new CancellationTokenSource();
+   var searchDeadline=new CancellationTokenSource(searchTimeout);
+   var searchLifetime=CancellationTokenSource.CreateLinkedTokenSource(searchCancellation.Token,searchDeadline.Token);
+   var token=searchLifetime.Token;
    if(background) {
     _antigravityRecoveryPending=true;
     backgroundSession.ModelRecoveryAttempted=true;
@@ -516,14 +715,17 @@ namespace DevProxyApp {
     _autoAiSearchCancellation=searchCancellation;
     _autoAiRouteButton.Text="Отменить подбор";
     _autoAiRouteButton.Enabled=true;
-    _autoAiService.Enabled=_autoAiPublic.Enabled=false;
-    AutomaticAiFeedback(recovering?"Antigravity · проверяем другие маршруты…":"Подбираем подключение для "+service+"…");
+    _autoAiService.Enabled=_autoAiPublic.Enabled=_autoAiDuration.Enabled=false;
+    AutomaticAiFeedback((recovering?"Antigravity · проверяем другие маршруты":"Подбираем подключение для "+service)+
+     " · до "+searchTimeout/1000+" с");
    }
    var currentBridge=_rescueBridge;
 
    PublicProxyScan publicScan=null;
-   var publicRoutes=allowPublic?new AutomaticPublicRoutes():null;
-   bool publicCombinationsAdded=false;
+   var publicRoutes=allowPublic?new AutomaticPublicRoutes(extended):null;
+   Func<bool,string> searchDetails=interrupted=>"\r\n\r\n"+
+    history.Details(allowPublic,publicRoutes==null?null:publicRoutes.Snapshot(),interrupted);
+   bool windowsDnsUnavailable=false;
    bool showProbeProgress=true;
    var routeProgress=new Progress<AiRouteProgress>(progress=>{
     if(!showProbeProgress||token.IsCancellationRequested||IsDisposed||Disposing||_exitRequested)return;
@@ -537,50 +739,54 @@ namespace DevProxyApp {
      AutomaticAiFeedback(message);
    });
    Func<string> findPublic=allowPublic?(Func<string>)(()=>{
-    string proxy=publicRoutes.Next(service,publicProgress,token);
+    string proxy=publicRoutes.NextBatch(service,publicProgress,token,history);
     publicScan=publicRoutes.Latest;
     return proxy;
    }):null;
    Func<bool> canSearchPublic=()=>publicRoutes!=null&&publicRoutes.HasRemaining;
+   var timing=token.Register(history.Finish);
    try {
-    if(!background) {
-     AutomaticAiFeedback("Обновляем каталог DNS…");
-     await System.Threading.Tasks.Task.Run((Action)DnsProviders.EnsureSharedCatalogue);
-     if(IsDisposed||Disposing||_exitRequested)return;
-     token.ThrowIfCancellationRequested();
-    }
-    string dns=await System.Threading.Tasks.Task.Run(()=>DnsProviders.IsValidSpec(requestedDns)?requestedDns.Trim():null);
+    string dns=await System.Threading.Tasks.Task.Run(()=>DnsProviders.IsValidSpec(requestedDns,token)?requestedDns.Trim():null,token);
     if(IsDisposed||Disposing||_exitRequested)return;
-    var candidates=AutomaticAiRoute.Candidates(service,current,hasKey,custom,dns,allowPublic);
-    if(!background&&hasKey&&(explicitMode=="key"||explicitMode=="paid")) {
-     string selected=explicitMode=="key"?ManagedAccess.Profile:ManagedAccess.PaidProfile;
-     if(!candidates.Exists(route=>route.Proxy==selected))
-      candidates.Add(new AiRoute(explicitMode=="key"?"Прокси Dagami":"Приватные прокси Dagami",selected,null));
+    token.ThrowIfCancellationRequested();
+    string reserve=cfg.AutomaticHttpsReserve;
+    var external=background?null:cfg.SelectedExternalProfile(explicitMode,cfg.SelectedProxyAddress);
+    var candidates=AutomaticAiRoute.Candidates(service,current,hasKey,custom,dns,allowPublic,reserve);
+    AutomaticAiRoute.IncludeExternalProfile(candidates,external);
+    if(!background)AutomaticAiRoute.IncludeSelectedManagedProfile(candidates,explicitMode,hasKey);
+    if(!background&&appRoute!=null&&(!appRoute.PublicProxy||allowPublic)) {
+     string appKey=appRoute.SearchKey;
+     candidates.RemoveAll(route=>route.SearchKey==appKey);
+     candidates.Add(appRoute);
     }
-    if(background)candidates=AutomaticAiRoute.BackgroundAntigravityCandidates(candidates,current,useProxy,useDns,dns);
+    if(background) {
+     var launchedRoute=backgroundSession.PrivateBridge==null?null:backgroundSession.ModelRoute;
+     candidates=launchedRoute==null?
+      AutomaticAiRoute.BackgroundAntigravityCandidates(candidates,current,useProxy,useDns,dns):
+      AutomaticAiRoute.BackgroundAntigravityCandidates(candidates,launchedRoute,launchedRoute.Proxy!=null,
+       launchedRoute.Dns!=null,launchedRoute.Dns);
+    }
     if(antigravity)candidates=_antigravityRoutes.Prioritize(candidates,refused,now,decisions);
-    if(preferred!=null) {
-     int index=candidates.FindIndex(preferred.SameRoute);
-     if(index>0){var route=candidates[index];candidates.RemoveAt(index);candidates.Insert(0,route);}
-    }
     candidates=System.Linq.Enumerable.ToList(System.Linq.Enumerable.OrderBy(candidates,AutomaticAiRoute.Stage));
+    var priority=background?new[]{preferred}:
+     AutomaticAiRoute.PreferredRoutes(preferred??cfg.VerifiedAiRoute(service),current,custom,reserve,external,explicitMode);
     Logger.Log("[Auto AI route] "+service+" · вариантов для проверки: "+candidates.Count);
-    Func<IEnumerable<AiRoute>> publicCombinations=allowPublic?(Func<IEnumerable<AiRoute>>)(()=>{
-     publicCombinationsAdded=true;
-     return AutomaticAiRoute.PublicProxyCombinations(publicScan,candidates);
-    }):null;
-    var result=await System.Threading.Tasks.Task.Run(()=>AutomaticAiRoute.Select(candidates,route=>{
+    Func<IEnumerable<AiRoute>> publicCombinations=allowPublic?(Func<IEnumerable<AiRoute>>)(()=>
+      AutomaticAiRoute.PublicProxyCombinations(publicScan,candidates,recent:true)):null;
+    var result=await System.Threading.Tasks.Task.Run(()=>AutomaticAiRoute.Select(candidates,
+     (route,waveToken)=>AutomaticAiRoute.ProbeWithinBudget(attempt=>{
+      if(antigravity)return AutomaticAiRoute.ProbeAntigravity(route,avoided,attempt);
       bool reuse=route.SameRoute(current)&&oldPort>0;
-      if(antigravity)return reuse?AutomaticAiRoute.VerifyAntigravity(currentBridge,avoided):AutomaticAiRoute.ProbeAntigravity(route,avoided);
-      return reuse?AutomaticAiRoute.VerifyRunning(oldPort,service,ManagedAccess.IsProfile(route.Proxy)):AutomaticAiRoute.Probe(route,service);
-     },findPublic,routeProgress,publicCombinations,token));
+      return reuse?AutomaticAiRoute.VerifyRunning(oldPort,service,ManagedAccess.IsProfile(route.Proxy),attempt):
+       AutomaticAiRoute.Probe(route,service,attempt);
+     },waveToken,extended),findPublic,routeProgress,publicCombinations,token,priority,history,canSearchPublic),token);
     showProbeProgress=false;
     if(IsDisposed||Disposing||_exitRequested)return;
     token.ThrowIfCancellationRequested();
     if(cfg.LastProxy!=snapshot.Proxy||cfg.CustomProxy!=savedCustom||cfg.DnsHost!=snapshot.Dns||
        cfg.PublicProxySelected!=snapshot.PublicProxy||cfg.UseProxy!=useProxy||cfg.UseDagamiDns!=useDns||
        cfg.DnsObfuscation!=obfuscation||cfg.DpiDesyncMode!=dpiMode||_proxyBox.Text!=manualInput||_dnsBox.Text!=dnsInput||
-       cfg.SelectedProxyMode!=explicitMode||ManagedAccess.HasActiveDevice()!=hasKey||_bridgePort!=oldPort||_rescueBridge!=currentBridge) {
+       cfg.SelectedProxyMode!=explicitMode||cfg.AutomaticHttpsReserve!=reserve||ManagedAccess.HasActiveDevice()!=hasKey||_bridgePort!=oldPort||_rescueBridge!=currentBridge) {
      if(!background)AutomaticAiFeedback("Подключение изменилось. Запустите подбор ещё раз.");
      return;
     }
@@ -599,57 +805,85 @@ namespace DevProxyApp {
     if(result.Route==null) {
      Logger.Log("[Auto AI route] "+service+" · подходящий маршрут не найден");
      AutomaticAiFeedback(publicScan==null?"Для "+service+" маршрут не найден · Подробности":publicScan.Summary(),
-      "Подходящий маршрут не найден. Текущее подключение сохранено."+
-      (publicScan==null?"":"\r\n"+publicScan.Details())+failures);
+      "Подходящий маршрут не найден. Текущее подключение сохранено."+searchDetails(false)+
+       (publicScan==null?"":"\r\n\r\n"+publicScan.Details())+failures);
+     return;
+    }
+    if(antigravity) {
+     history.SetStage(AiRouteSearchStage.AppSave);
+     token.ThrowIfCancellationRequested();
+     cfg.SaveAntigravityLaunchRoute(result.Route);
+     Logger.Log("[Auto AI route] Antigravity · маршрут сохранён для запуска через Dagami: "+result.Route.Name);
+     AutomaticAiFeedback("Antigravity · маршрут сохранён · Подробности",
+      result.Route.Name+" прошёл HTTPS-проверку. Маршрут будет использован при следующем запуске Antigravity через Dagami. "+
+      "Системный прокси и DNS Windows сохранены. Вход и ответ модели проверяются в Antigravity."+searchDetails(false)+
+      (publicScan==null?"":"\r\n\r\n"+publicScan.Details())+failures);
      return;
     }
     bool unchanged=false;
     var remaining=result.Remaining;
     var ready=new Queue<AiRoute>();
+    var queued=new HashSet<string>(StringComparer.Ordinal);
+    Action<AiRoute> enqueue=route=>{if(queued.Add(route.SearchKey))ready.Enqueue(route);};
     Action<AiRouteSelection> collectAlternatives=selection=>{
-     foreach(var alternate in selection.Alternatives)ready.Enqueue(alternate);
+     if(selection.Route!=null)queued.Add(selection.Route.SearchKey);
+     foreach(var alternate in selection.Alternatives)enqueue(alternate);
      if(selection.Route!=null&&selection.Route.PublicProxy&&selection.Route.Dns==null&&publicScan!=null&&
         selection.Route.Proxy==publicScan.Proxy)
       foreach(int number in publicScan.OtherPassedNumbers())
-       ready.Enqueue(new AiRoute("Публичный прокси №"+number,publicScan.Address(number),null,true));
+       enqueue(new AiRoute("Публичный прокси №"+number,publicScan.Address(number),null,true));
     };
     collectAlternatives(result);
     while(result.Route!=null) {
-     _autoAiRouteButton.Enabled=false;
+     token.ThrowIfCancellationRequested();
+     history.SetStage(AiRouteSearchStage.WindowsApply);
      unchanged=result.Route.SameRoute(current);
      if(!unchanged&&!EnsureSessionsStoppedForRouteChange()){
       const string canceled="Смена отменена. Текущее подключение сохранено.";
-      AutomaticAiFeedback(canceled,publicScan==null?null:canceled+"\r\n"+publicScan.Details());return;
+      AutomaticAiFeedback(canceled+" · Подробности",canceled+searchDetails(true)+
+       (publicScan==null?"":"\r\n\r\n"+publicScan.Details()));
+      return;
      }
+     token.ThrowIfCancellationRequested();
      IOException applyFailure=null;
      try {
-      AutomaticAiFeedback("Включаем "+result.Route.Name+" в Windows…");
-      await ApplyVerifiedAiRoute(result.Route,service,oldPort,avoided,unchanged&&oldPort>0);
+      Logger.Log("[Auto AI route] "+service+" · маршрут прошёл HTTPS-проверку: "+result.Route.Name+" · применяем в Windows");
+      AutomaticAiFeedback("Маршрут проверен. Включаем "+result.Route.Name+" в Windows…");
+      await ApplyVerifiedAiRoute(result.Route,service,oldPort,history,token,extended,unchanged&&oldPort>0);
       break;
      }catch(IOException error) {applyFailure=error;}
      {
       var error=applyFailure;
-      bool dnsDeclined=false;
-      for(Exception cause=error;cause!=null;cause=cause.InnerException) {
+      string failure=BugReports.Clean(error.Message);
+      Logger.Log("[Auto AI route] "+service+" · "+result.Route.Name+" · Windows: "+failure);
+      bool dnsBlocked=false;
+       for(Exception cause=error;cause!=null;cause=cause.InnerException) {
        if(cause is AutomaticRouteRollbackException)throw error;
        var windowsError=cause as System.ComponentModel.Win32Exception;
-       if(windowsError!=null&&windowsError.NativeErrorCode==1223)dnsDeclined=true;
-      }
-      if(dnsDeclined) {
-       remaining.RemoveAll(route=>route.Dns!=null);
-       ready=new Queue<AiRoute>(System.Linq.Enumerable.Where(ready,route=>route.Dns==null));
-       publicCombinations=null;
-      }
-      failures+="\r\n"+result.Route.Name+" — "+BugReports.Clean(error.Message);
-      if(ready.Count>0){result.Route=ready.Dequeue();continue;}
-      if(remaining.Count==0&&!canSearchPublic()&&(publicCombinations==null||publicCombinationsAdded))
-       throw new IOException("Не удалось применить рабочий маршрут в Windows. "+failures,error);
+       if(cause is AutomaticDnsApplyRejectedException||windowsError!=null&&windowsError.NativeErrorCode==1223)dnsBlocked=true;
+       }
+       token.ThrowIfCancellationRequested();
+       if(dnsBlocked&&!windowsDnsUnavailable) {
+        windowsDnsUnavailable=true;
+        Predicate<AiRoute> needsSystemDns=route=>route.Dns!=null&&!cfg.UsesProfileDns(route.Proxy,route.Dns);
+        remaining.RemoveAll(needsSystemDns);
+        ready=new Queue<AiRoute>(System.Linq.Enumerable.Where(ready,route=>!needsSystemDns(route)));
+        publicCombinations=null;
+       }
+       failures+="\r\n"+result.Route.Name+" — "+failure;
+       if(ready.Count>0) {
+        result.Route=ready.Dequeue();
+        continue;
+       }
+       bool tryPublicNext=!result.Route.PublicProxy&&canSearchPublic();
+       if(remaining.Count==0&&!canSearchPublic())
+        throw new IOException("Не удалось применить рабочий маршрут в Windows. "+failures,error);
       AutomaticAiFeedback("Этот вариант не применился. Проверяем следующий маршрут…");
-      _autoAiRouteButton.Enabled=true;
       showProbeProgress=true;
       result=await System.Threading.Tasks.Task.Run(()=>AutomaticAiRoute.Select(remaining,
-       route=>antigravity?AutomaticAiRoute.ProbeAntigravity(route,avoided):AutomaticAiRoute.Probe(route,service),
-       canSearchPublic()?findPublic:null,routeProgress,publicCombinationsAdded?null:publicCombinations,token));
+       (route,waveToken)=>AutomaticAiRoute.ProbeWithinBudget(attempt=>AutomaticAiRoute.Probe(route,service,attempt),waveToken,extended),
+       canSearchPublic()?findPublic:null,routeProgress,publicCombinations,token,
+        history:history,publicRemaining:canSearchPublic,publicFirst:tryPublicNext),token);
       showProbeProgress=false;
       if(IsDisposed||Disposing||_exitRequested)return;
       token.ThrowIfCancellationRequested();
@@ -666,23 +900,31 @@ namespace DevProxyApp {
      outcome=result.Route.Dns==null?"Подключён публичный прокси №"+connectedNumber:"Подключён "+result.Route.Name;
     }
     int connectedWithoutDns=result.Route.Dns==null?connectedNumber:0;
-    string next=!recovering?"Вход и ответ модели проверяются в самом приложении."
-     :"Снова запустите Antigravity через Dagami и отправьте новый запрос.";
     Logger.Log("[Auto AI route] "+service+" · "+outcome+" · HTTPS-проверка прошла");
-    AutomaticAiFeedback(connectedWithoutDns!=0?publicScan.Summary(connectedWithoutDns):service+(antigravity?" · сеть доступна, ответ модели не проверен":" · "+outcome)+" · Подробности",
-     outcome+". "+_automaticSystemSummary+" Проверка подключения прошла. "+next+
+    AutomaticAiFeedback(connectedWithoutDns!=0?publicScan.Summary(connectedWithoutDns):service+" · "+outcome+" · Подробности",
+     outcome+". "+_automaticSystemSummary+" Проверка подключения прошла. Вход и ответ модели проверяются в самом приложении."+searchDetails(false)+
      (publicScan==null?"":"\r\n\r\n"+(result.Route.Dns==null?"":"Проверка публичных прокси без DNS\r\n")+
       publicScan.Details(connectedWithoutDns))+failures);
    } catch(Exception error) {
     if(!IsDisposed&&!Disposing&&!_exitRequested) {
      Logger.Log("[Auto AI route] "+error.GetType().Name);
-     if(!background&&token.IsCancellationRequested)AutomaticAiFeedback("Подбор подключения отменён.");
+     if(!background&&error is OperationCanceledException&&searchCancellation.IsCancellationRequested)
+      AutomaticAiFeedback("Подбор отменён · Подробности","Подбор подключения для "+service+" отменён."+searchDetails(true));
+     else if(!background&&error is OperationCanceledException&&searchDeadline.IsCancellationRequested) {
+       string details="Истёк лимит поиска для "+service+" ("+searchTimeout/1000+" с)."+searchDetails(true);
+       AutomaticAiFeedback("Истёк лимит поиска · Подробности",details);
+      }
      else if(!background)AutomaticAiFeedback("Не удалось настроить "+service+" · Подробности",
        (error is IOException?BugReports.Clean(error.Message):"Не удалось завершить подбор. Подробности в журнале.")+
+       searchDetails(true)+
        (publicScan==null?"":"\r\n\r\n"+publicScan.Details()));
     }
    } finally {
     showProbeProgress=false;
+    timing.Dispose();
+    searchLifetime.Dispose();
+    searchDeadline.Dispose();
+    searchCancellation.Dispose();
     if(background) {
      _antigravityRecoveryPending=false;
      backgroundSession.ModelRecoveryPending=false;
@@ -690,10 +932,9 @@ namespace DevProxyApp {
     } else {
      _nativeBusy=false;
      _autoAiSearchCancellation=null;
-     searchCancellation.Dispose();
      if(!IsDisposed&&!Disposing) {
      _autoAiRouteButton.Text="Подобрать подключение";
-     _autoAiService.Enabled=_autoAiPublic.Enabled=true;
+     _autoAiService.Enabled=_autoAiPublic.Enabled=_autoAiDuration.Enabled=true;
      SetNativeButtonsEnabled(true);
      UpdateNativeStatus();
      }
@@ -702,7 +943,7 @@ namespace DevProxyApp {
   }
 
   async System.Threading.Tasks.Task ApplyVerifiedAiRoute(AiRoute route,string service,int oldPort,
-   HashSet<IPAddress> refusedAddresses,bool reuse=false) {
+   AiRouteSearchHistory history,CancellationToken token,bool extended,bool reuse=false) {
    var cfg=ConfigManager.Instance;
    int port=oldPort>0?oldPort:53200;
    _pageControls[1].Enabled=_pageControls[2].Enabled=false;
@@ -710,48 +951,57 @@ namespace DevProxyApp {
    try {
     await AutomaticAiRoute.StartAndVerify(
      ()=>{if(!reuse)RestartRescueBridge(port,true,route);return _bridgePort;},
-     candidatePort=>{
-      var bridge=_rescueBridge;
-      return System.Threading.Tasks.Task.Run(()=>service=="Antigravity"?AutomaticAiRoute.VerifyAntigravity(bridge,refusedAddresses):
-       AutomaticAiRoute.VerifyRunning(candidatePort,service,ManagedAccess.IsProfile(route.Proxy)));
-     },
+     candidatePort=>System.Threading.Tasks.Task.Run(()=>AutomaticAiRoute.ProbeWithinBudget(
+      attempt=>AutomaticAiRoute.VerifyRunning(candidatePort,service,ManagedAccess.IsProfile(route.Proxy),attempt),token,extended),token),
      ()=>{});
+    token.ThrowIfCancellationRequested();
     bool wantProxy=route.Proxy!=null&&!ApplicationRuntime.IsDirectProxyValue(route.Proxy);
     bool installedDns=false;
+    bool profileDns=cfg.UsesProfileDns(route.Proxy,route.Dns);
     string previousPac=WindowsSelectiveProxy.ActiveUrl();
     await AutomaticSystemRoute.Apply(
      async ()=>{
-      if(route.Dns==null)return false;
+      token.ThrowIfCancellationRequested();
+      if(route.Dns==null||profileDns)return false;
       if(SystemDnsManager.NeedsRestore()) {
        string path=Path.Combine(DnsServiceHost.DirectoryPath,"dns-custom.json");
        var value=File.Exists(path)?new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string,object>>(SystemDnsManager.ReadStoredText(path)):null;
        if(SystemDnsManager.EncryptedDnsActive()&&DnsServiceHost.IsRunning()&&value!=null&&value.ContainsKey("Spec")&&DnsCatalogue.SameServiceSpec(route.Dns,Convert.ToString(value["Spec"])))return false;
-       throw new IOException("В Windows уже действует другая настройка DNS. Она сохранена; для этого варианта нужен другой маршрут или восстановление прежнего DNS.");
+       throw new AutomaticDnsApplyRejectedException("В Windows уже действует другая настройка DNS. Она сохранена; для этого варианта нужен другой маршрут или восстановление прежнего DNS.");
       }
       AutomaticAiFeedback("Записываем проверенный DNS в Windows. Подтвердите запрос UAC…");
       var request=new SystemDnsRequest{JobId=Guid.NewGuid().ToString("N"),Operation="Apply",Server="127.0.0.1",EncryptedStub=true,CustomUpstreamSpec=DnsCatalogue.ServiceSpec(route.Dns),Preset="Development",UseNrpt=true,ChangeAdapters=false,ReplaceExisting=false,KeepExternalChanges=true,ReplaceActiveSetup=false,Adapters=new SystemDnsAdapter[0]};
-      await System.Threading.Tasks.Task.Run(()=>SystemDnsManager.Execute(request));installedDns=true;return true;
+      await System.Threading.Tasks.Task.Run(()=>SystemDnsManager.Execute(request),token);installedDns=true;return true;
      },
      ()=>{
+      token.ThrowIfCancellationRequested();
       if(wantProxy){WindowsSelectiveProxy.Enable(_bridgePort);return previousPac!=WindowsSelectiveProxy.ActiveUrl();}
       return WindowsSelectiveProxy.Disable();
      },
-     ()=>System.Threading.Tasks.Task.Run(()=>wantProxy
-      ?(_rescueBridge!=null&&_rescueBridge.ServesSelectivePac&&
-        WindowsSelectiveProxy.ActiveUrl()=="http://127.0.0.1:"+_bridgePort+SelectiveProxyRules.Path
-         ?null:"Windows не сохранила прокси Dagami")
-      :AutomaticAiRoute.VerifySystem(service,false)),
+     ()=>{
+      history.SetStage(AiRouteSearchStage.WindowsVerify);
+      token.ThrowIfCancellationRequested();
+      if(wantProxy&&(_rescueBridge==null||!_rescueBridge.ServesSelectivePac||
+         WindowsSelectiveProxy.ActiveUrl()!="http://127.0.0.1:"+_bridgePort+SelectiveProxyRules.Path))
+       return System.Threading.Tasks.Task.FromResult("PAC · Windows не сохранила прокси Dagami.");
+      if(profileDns&&!wantProxy)return System.Threading.Tasks.Task.FromResult<string>(null);
+      AutomaticAiFeedback(wantProxy?"Проверяем HTTPS через системный прокси Windows…":"Проверяем HTTPS через системный DNS Windows…");
+      return AutomaticAiRoute.VerifySystem(service,wantProxy?_bridgePort:0,cancellation:token);
+     },
      ()=>System.Threading.Tasks.Task.Run(()=>{SystemDnsManager.Execute(new SystemDnsRequest{JobId=Guid.NewGuid().ToString("N"),Operation="Restore",KeepExternalChanges=true});}),
      ()=>{WindowsSelectiveProxy.Disable();if(previousPac!=null&&oldPort>0)WindowsSelectiveProxy.Enable(oldPort);},
      ()=>{
+      token.ThrowIfCancellationRequested();
       if(IsDisposed||Disposing||_exitRequested)throw new OperationCanceledException();
-      AutomaticAiRoute.SaveProfile(cfg,route);
+      AutomaticAiRoute.SaveProfile(cfg,route,service);
      });
-    _automaticSystemSummary=(installedDns?"DNS Windows: включён для ИИ. ":"DNS Windows: прежние настройки сохранены. ")+(wantProxy?"Прокси Windows: включён.":"Прокси Windows Dagami: выключен.");
+    RefreshRuntimeReserve();
+    _automaticSystemSummary=(profileDns?"DNS применяется в профиле Dagami. ":installedDns?"DNS Windows: включён для ИИ. ":"DNS Windows: прежние настройки сохранены. ")+(wantProxy?"Прокси Windows: включён.":"Прокси Windows Dagami: выключен.");
    } catch(Exception error) {
     if(IsDisposed||Disposing||_exitRequested)throw;
     if(!reuse)RestartRescueBridge(port,true);
     ReconcileAutomaticWindowsProxy();
+    if(error is OperationCanceledException&&token.IsCancellationRequested)throw;
     string state=_bridgePort>0?"Прежнее подключение восстановлено.":"Прежние настройки сохранены. Локальный мост недоступен.";
     throw new IOException(BugReports.Clean(error.Message)+" "+state,error);
    } finally {

@@ -22,6 +22,264 @@ class ProxyFailureChecks {
   public void Report(T value) {_capture(value);}
  }
 
+ static void CheckSearchBudgetAndSources() {
+  var assembly=typeof(LocalProxyBridge).Assembly;
+  var chooser=assembly.GetType("DevProxyApp.AutomaticAiRoute");
+  var flags=BindingFlags.Static|BindingFlags.NonPublic;
+  var budget=chooser.GetMethod("ProbeWithDeadline",flags);
+  var hung=new Func<CancellationToken,string>(token=>{
+   token.WaitHandle.WaitOne(2000);
+   token.ThrowIfCancellationRequested();
+   return null;
+  });
+  Assert(((string)budget.Invoke(null,new object[]{hung,CancellationToken.None,80})).Contains("лимит"),
+   "One slow route escaped its search budget");
+  using(var cancelled=new CancellationTokenSource()) {
+   cancelled.Cancel();
+   bool stopped=false;
+   try{budget.Invoke(null,new object[]{hung,cancelled.Token,3000});}
+   catch(TargetInvocationException error){stopped=error.InnerException is OperationCanceledException;}
+   Assert(stopped,"Stopping the whole search was mistaken for one route timing out");
+  }
+
+  var list=Enumerable.Range(1,8).Select(i=>new Uri("http://192.0.2."+i+":8080")).ToList();
+  var window=assembly.GetType("DevProxyApp.AutomaticPublicRoutes").GetMethod("CandidateWindow",flags);
+  var rotated=(Uri[])window.Invoke(null,new object[]{list,4,(uint)6});
+  Assert(rotated.SequenceEqual(new[]{list[6],list[7],list[0],list[1]}),"Public proxy retries always rechecked the same candidates");
+
+  using(var slowStarted=new ManualResetEventSlim())
+  using(var slowStopped=new ManualResetEventSlim()) {
+   var load=assembly.GetType("DevProxyApp.PublicProxyCandidates").GetMethod("LoadCandidates",flags);
+   var fetch=new Func<string,CancellationToken,List<Uri>>((source,token)=>{
+    if(new Uri(source).Host=="raw.githubusercontent.com"){
+     slowStarted.Set();
+     try {
+      if(!token.WaitHandle.WaitOne(4500))throw new IOException("Slow source kept running");
+      token.ThrowIfCancellationRequested();
+      return null;
+     } finally {slowStopped.Set();}
+    }
+    if(!slowStarted.Wait(2500))throw new IOException("Sources did not open in parallel");
+    return list;
+   });
+   var found=(List<Uri>)load.Invoke(null,new object[]{CancellationToken.None,fetch});
+   Assert(found.SequenceEqual(list)&&slowStopped.Wait(2000),"The faster mirror did not win or the slower request was left open");
+  }
+
+  var preferred=chooser.GetMethod("PreferredRoutes",flags);
+  var routeType=assembly.GetType("DevProxyApp.AiRoute");
+  var proxy=routeType.GetField("Proxy",BindingFlags.Instance|BindingFlags.NonPublic);
+  var vpn=((IEnumerable)preferred.Invoke(null,new object[]{null,null,null,null,null,"custom"})).Cast<object>().ToArray();
+  Assert(vpn.Length==1&&(string)proxy.GetValue(vpn[0])=="direct","The system/VPN route was left behind the public search");
+  var paid=((IEnumerable)preferred.Invoke(null,new object[]{null,null,null,null,null,"paid"})).Cast<object>().ToArray();
+  Assert(paid.Length==1&&(string)proxy.GetValue(paid[0])==ManagedAccess.PaidProfile,
+   "Selecting a managed route gave early priority to direct traffic instead");
+ }
+
+ static void CheckFairSearchAcrossWaves() {
+  var assembly=typeof(LocalProxyBridge).Assembly;
+  var route=assembly.GetType("DevProxyApp.AiRoute");
+  var chooser=assembly.GetType("DevProxyApp.AutomaticAiRoute");
+  var historyType=assembly.GetType("DevProxyApp.AiRouteSearchHistory");
+  var history=Activator.CreateInstance(historyType,true);
+  var f=BindingFlags.Instance|BindingFlags.NonPublic;
+  var key=route.GetProperty("SearchKey",f);
+  var name=route.GetField("Name",f);
+  var candidate=Expression.Parameter(route);
+  var attemptToken=Expression.Parameter(typeof(CancellationToken));
+  var visits=new List<string>();
+  Func<object,string> behavior=item=>{
+   lock(visits){
+    string value=(string)key.GetValue(item,null);
+    if(visits.Contains(value))throw new Exception("A route was probed twice in one search");
+    visits.Add(value);
+   }
+   return "timed out";
+  };
+  Func<Func<object,CancellationToken,string>,Delegate> makeProbe=run=>Expression.Lambda(
+   typeof(Func<,,>).MakeGenericType(route,typeof(CancellationToken),typeof(string)),
+   Expression.Invoke(Expression.Constant(run),Expression.Convert(candidate,typeof(object)),attemptToken),candidate,attemptToken).Compile();
+  var probe=makeProbe((item,_)=>behavior(item));
+  var plan=(IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(route));
+  Func<string,string,string,object> make=(label,proxy,dns)=>Activator.CreateInstance(route,f,null,new object[]{label,proxy,dns,false},null);
+  plan.Add(make("Dagami DNS",null,"dns.dagami.ru"));
+  plan.Add(make("Same resolver","direct","DAGAMI.RU."));
+  for(int index=1;index<=8;index++)plan.Add(make("Other DNS",null,"resolver"+index+".fixture.invalid"));
+  var custom=make("Custom", "http://fixture.invalid:80",null);
+  plan.Add(custom);
+  plan.Add(make("Same custom","http://fixture.invalid/",null));
+  var reserve=make("Reserve","https://backup.fixture.invalid:443",null);
+  plan.Add(reserve);
+  var select=chooser.GetMethod("Select",BindingFlags.Static|BindingFlags.NonPublic);
+  var publicWindows=new List<int>();
+  Func<string> publicWave=()=>{
+   publicWindows.Add(visits.Count);
+   if(publicWindows.Count==1) {
+    Assert(visits.Contains((string)key.GetValue(custom,null))&&visits.Contains((string)key.GetValue(reserve,null)),
+     "The first wave starved configured proxies behind DNS variants");
+    return null;
+   }
+   return "http://192.0.2.63:8080";
+  };
+  Func<bool> more=()=>publicWindows.Count<2;
+  var result=select.Invoke(null,new object[]{plan,probe,publicWave,null,null,CancellationToken.None,null,history,more,false});
+  Assert(publicWindows.SequenceEqual(new[]{4,8})&&result.GetType().GetField("Route",f).GetValue(result)!=null,
+   "Public and configured waves were not interleaved");
+  var finished=select.Invoke(null,new object[]{plan,probe,null,null,null,CancellationToken.None,null,history,null,false});
+  var progress=finished.GetType().GetField("Progress",f).GetValue(finished);
+  Assert(visits.Count==11&&(int)progress.GetType().GetField("Checked",f).GetValue(progress)==11,
+   "Resuming after apply failure repeated old routes or reset the progress counter");
+  string details=(string)historyType.GetMethod("Details",f).Invoke(history,new object[]{false,null,true});
+  Assert(details.Contains("проверено 11 · прошли 0")&&details.Contains("Проверка публичных прокси выключена.")&&
+   details.Contains("Поиск остановился на этапе «Проверка маршрутов и DNS»"),
+   "The interrupted report lost the configured checks or the last stage");
+
+  var smallPlan=(IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(route));
+  smallPlan.Add(custom);
+  smallPlan.Add(reserve);
+  var earlyHistory=Activator.CreateInstance(historyType,true);
+  using(var stalled=new ManualResetEventSlim())
+  using(var limit=new CancellationTokenSource(3500)) {
+   bool peerStopped=false;
+   var quick=makeProbe((item,attempt)=>{
+    if(ReferenceEquals(item,reserve)){
+     Assert(stalled.Wait(2500),"The configured wave did not launch its probes concurrently");
+     return null;
+    }
+    stalled.Set();
+    attempt.WaitHandle.WaitOne();
+    peerStopped=true;
+    attempt.ThrowIfCancellationRequested();
+    return "stalled";
+   });
+   var chosen=select.Invoke(null,new object[]{smallPlan,quick,null,null,null,limit.Token,null,earlyHistory,null,false});
+   var remaining=(IList)chosen.GetType().GetField("Remaining",f).GetValue(chosen);
+   Assert(ReferenceEquals(chosen.GetType().GetField("Route",f).GetValue(chosen),reserve)&&peerStopped&&
+    remaining.Count==1&&ReferenceEquals(remaining[0],custom),"A stalled peer withheld a verified route or got lost");
+   var resumed=select.Invoke(null,new object[]{remaining,makeProbe((_,attempt)=>null),null,null,null,limit.Token,null,earlyHistory,null,false});
+   Assert(ReferenceEquals(resumed.GetType().GetField("Route",f).GetValue(resumed),custom),
+    "An interrupted peer was remembered as a completed check after application failed");
+  }
+ }
+
+ static void CheckProbeCancellation() {
+  var verify=typeof(LocalProxyBridge).Assembly.GetType("DevProxyApp.AutomaticAiRoute").GetMethod("VerifyRunning",BindingFlags.Static|BindingFlags.NonPublic);
+  foreach(bool deadline in new[]{false,true}) {
+   var listener=new TcpListener(IPAddress.Loopback,0);
+   listener.Start();
+   try {
+    using(var cancellation=new CancellationTokenSource())
+    using(var accepted=new ManualResetEventSlim()) {
+     int port=((IPEndPoint)listener.LocalEndpoint).Port;
+     var server=new Thread(()=>{
+      try {
+       using(var socket=listener.AcceptTcpClient()) {
+        socket.ReceiveTimeout=3000;
+        Stream stream=socket.GetStream();
+        if(stream.ReadByte()<0)return;
+        accepted.Set();
+        while(stream.ReadByte()>=0) {}
+       }
+      } catch(IOException) {} catch(SocketException) {}
+     }){IsBackground=true};
+     server.Start();
+     var check=System.Threading.Tasks.Task.Run(()=>{
+      try{verify.Invoke(null,new object[]{port,"Codex",false,cancellation.Token});return false;}
+      catch(TargetInvocationException error){return error.InnerException is OperationCanceledException;}
+     });
+     try {
+      Assert(accepted.Wait(4000),"The blocking proxy probe was never reached");
+      if(deadline)cancellation.CancelAfter(50);else cancellation.Cancel();
+      Assert(check.Wait(1300)&&check.Result,"A stalled CONNECT survived cancellation");
+      Assert(server.Join(1300),"The canceled probe left its socket open");
+     } finally {cancellation.Cancel();}
+    }
+   } finally {listener.Stop();}
+  }
+ }
+
+ static TcpClient AcceptFixture(TcpListener listener) {
+  var pending=listener.BeginAcceptTcpClient(null,null);
+  using(var ready=pending.AsyncWaitHandle){
+   Assert(ready.WaitOne(5000),"Timed out waiting for the expected proxy transport");
+   var client=listener.EndAcceptTcpClient(pending);
+   client.GetStream().ReadTimeout=5000;
+   return client;
+  }
+ }
+ static void WriteFixture(Stream stream,string text){
+  byte[] data=Encoding.ASCII.GetBytes(text);
+  stream.Write(data,0,data.Length);
+ }
+ static string ReadFixtureHeader(Stream stream){
+  var buffer=new byte[4096];
+  int length=LocalProxyBridge.ReadConnectResponse(stream,buffer);
+  return Encoding.ASCII.GetString(buffer,0,length);
+ }
+ static void CheckRuntimeHttpsReserve() {
+  const string connect="CONNECT fixture.invalid:443 HTTP/1.1\r\nHost: fixture.invalid:443\r\n\r\n";
+  var primary=new TcpListener(IPAddress.Loopback,0);primary.Start();
+  var reserve=new TcpListener(IPAddress.Loopback,0);reserve.Start();
+  try{using(var bridge=new LocalProxyBridge()){
+   Assert(bridge.Start(0,"http://127.0.0.1:"+((IPEndPoint)primary.LocalEndpoint).Port),"Failover bridge did not start");
+   var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+   typeof(LocalProxyBridge).GetMethod("ConfigureHttpsReserve",flags).Invoke(bridge,
+    new object[]{"https://127.0.0.1:"+((IPEndPoint)reserve.LocalEndpoint).Port});
+   using(var held=new TcpClient("127.0.0.1",bridge.BoundPort)){
+    var heldStream=held.GetStream();heldStream.ReadTimeout=5000;
+    WriteFixture(heldStream,connect);
+    using(var heldPeer=AcceptFixture(primary)){
+     var oldStream=heldPeer.GetStream();
+     Assert(ReadFixtureHeader(oldStream).StartsWith("CONNECT fixture.invalid:"),"Primary tunnel did not reach its upstream");
+     WriteFixture(oldStream,"HTTP/1.1 200 OK\r\n\r\n");
+     Assert(ReadFixtureHeader(heldStream).Contains(" 200 "),"Primary tunnel was not established");
+     for(int attempt=0;attempt<2;attempt++)using(var client=new TcpClient("127.0.0.1",bridge.BoundPort)){
+      var stream=client.GetStream();stream.ReadTimeout=10000;
+      WriteFixture(stream,connect);
+      using(var peer=AcceptFixture(primary)){
+       ReadFixtureHeader(peer.GetStream());
+       WriteFixture(peer.GetStream(),"HTTP/1.1 503 Unavailable\r\n\r\n");
+      }
+      if(attempt==1)using(var tls=AcceptFixture(reserve)){
+       Assert(tls.GetStream().ReadByte()==22,"The reserve was dialed without TLS");
+      }
+      Assert(ReadFixtureHeader(stream).Contains(" 502 "),"A refused or unauthenticated tunnel was reported as open");
+      if(attempt==0)Assert(!reserve.Pending(),"One primary outage triggered failover");
+     }
+     using(var client=new TcpClient("127.0.0.1",bridge.BoundPort)){
+      client.GetStream().ReadTimeout=10000;
+      WriteFixture(client.GetStream(),connect);
+      using(var tls=AcceptFixture(reserve))
+       Assert(tls.GetStream().ReadByte()==22&&!primary.Pending(),"A new tunnel bypassed the active HTTPS reserve");
+      Assert(ReadFixtureHeader(client.GetStream()).Contains(" 502 "),"An unverified reserve was reported as open");
+     }
+     heldStream.WriteByte(42);
+     Assert(oldStream.ReadByte()==42,"Failover disconnected an open upstream tunnel");
+     oldStream.WriteByte(43);
+     Assert(heldStream.ReadByte()==43,"Failover interrupted existing downstream traffic");
+    }
+   }
+  }}finally{primary.Stop();reserve.Stop();}
+  var failover=typeof(LocalProxyBridge).Assembly.GetType("DevProxyApp.HttpsProxyFailover");
+  var networkFailure=failover.GetMethod("IsNetworkFailure",BindingFlags.Static|BindingFlags.NonPublic);
+  foreach(Exception failure in new Exception[]{new UpstreamConnectException(407),new UpstreamConnectException(403),
+   new System.Security.Authentication.AuthenticationException()})
+   Assert(!(bool)networkFailure.Invoke(null,new object[]{failure}),"Authentication or certificate failure permitted failover");
+  var clock=DateTime.UtcNow;
+  var policy=Activator.CreateInstance(failover,BindingFlags.Instance|BindingFlags.NonPublic,null,
+   new object[]{new Uri("https://127.0.0.1:443"),new Func<DateTime>(()=>clock)},null);
+  var open=failover.GetMethod("Open",BindingFlags.Instance|BindingFlags.NonPublic).MakeGenericMethod(typeof(string));
+  Func<string> unavailable=()=>{throw new SocketException((int)SocketError.ConnectionRefused);};
+  Func<string> backup=()=>"reserve";
+  bool firstFailed=false;
+  try{open.Invoke(policy,new object[]{unavailable,backup});}
+  catch(TargetInvocationException error){firstFailed=error.InnerException is SocketException;}
+  Assert(firstFailed,"A single transient error opened the reserve");
+  Assert((string)open.Invoke(policy,new object[]{unavailable,backup})=="reserve","Repeated network errors did not open the reserve");
+  Assert((string)open.Invoke(policy,new object[]{new Func<string>(()=>"primary"),backup})=="reserve","The reserve hold period was ignored");
+  clock=clock.AddSeconds(61);
+  Assert((string)open.Invoke(policy,new object[]{new Func<string>(()=>"primary"),backup})=="primary","New tunnels did not return to the healthy primary");
+ }
  static void CheckPublicProxyScan() {
   var assembly=typeof(LocalProxyBridge).Assembly;
   var scan=assembly.GetType("DevProxyApp.PublicProxyScan");
@@ -37,11 +295,15 @@ class ProxyFailureChecks {
   Func<Func<Uri,object>,Delegate> verifier=run=>Expression.Lambda(
    typeof(Func<,>).MakeGenericType(typeof(Uri),probeType),
    Expression.Convert(Expression.Invoke(Expression.Constant(run),candidate),probeType),candidate).Compile();
+  var attemptToken=Expression.Parameter(typeof(CancellationToken));
+  Func<Func<Uri,CancellationToken,object>,Delegate> waveVerifier=run=>Expression.Lambda(
+   typeof(Func<,,>).MakeGenericType(typeof(Uri),typeof(CancellationToken),probeType),
+   Expression.Convert(Expression.Invoke(Expression.Constant(run),candidate,attemptToken),probeType),candidate,attemptToken).Compile();
   var probe=verifier(uri=>{
    if(uri==catalog[12])throw new TimeoutException();
    return answer(true,uri==catalog[13]?null:"прокси ответил HTTP 403");
   });
-  var result=search.Invoke(null,new object[]{catalog,12,probe,progress});
+  var result=search.Invoke(null,new object[]{catalog,12,probe,progress,CancellationToken.None});
   Assert(snapshots.Select(s=>count(s,"Checked")).SequenceEqual(new[]{0,1,2,3}),"Concurrent progress overwrote an earlier result");
   Assert(count(result,"Total")==15&&count(result,"Checked")==3&&count(result,"Passed")==1&&count(result,"Responded")==2,
    "Skipped catalog entries counted as failures");
@@ -50,10 +312,10 @@ class ProxyFailureChecks {
   string report=(string)scan.GetMethod("Details",members).Invoke(result,new object[]{14});
   Assert(report.Contains("№13 — истёк тайм-аут")&&report.Contains("№14 — прошёл, подключён")&&report.Contains("№15 — прокси ответил HTTP 403")&&
    !report.Contains("192.0.2."),"Report misstated failures or exposed addresses");
-  var firstBatch=search.Invoke(null,new object[]{catalog,0,verifier(_=>answer(false,"нет ответа")),null});
+  var firstBatch=search.Invoke(null,new object[]{catalog,0,verifier(_=>answer(false,"нет ответа")),null,CancellationToken.None});
   Assert(count(firstBatch,"Checked")==12&&count(firstBatch,"SelectedNumber")==0&&count(firstBatch,"Responded")==0,
    "Batch limit or empty result handling broke");
-  var alternatives=search.Invoke(null,new object[]{catalog,12,verifier(_=>answer(true,null)),null});
+  var alternatives=search.Invoke(null,new object[]{catalog,12,verifier(_=>answer(true,null)),null,CancellationToken.None});
   var other=(IEnumerable<int>)scan.GetMethod("OtherPassedNumbers",members).Invoke(alternatives,null);
   Assert(other.Concat(new[]{count(alternatives,"SelectedNumber")}).OrderBy(i=>i).SequenceEqual(new[]{13,14,15}),
    "Verified public alternatives were lost");
@@ -65,7 +327,7 @@ class ProxyFailureChecks {
   var visits=new int[largeCatalog.Length];
   int active=0,overlap=0;
   using(var concurrent=new ManualResetEventSlim(false)) {
-   var checkLarge=verifier(uri=>{
+   var checkLarge=waveVerifier((uri,_)=>{
     int index=Array.IndexOf(largeCatalog,uri);
     Interlocked.Increment(ref visits[index]);
     if(Interlocked.Increment(ref active)>1){Interlocked.Exchange(ref overlap,1);concurrent.Set();}
@@ -75,6 +337,70 @@ class ProxyFailureChecks {
      return answer(passes||index==0,passes?null:"нет ответа");
     } finally {Interlocked.Decrement(ref active);}
    });
+   var batchState=Activator.CreateInstance(automatic,members,null,new object[]{largeCatalog},null);
+   var single=automatic.GetMethod("NextBatch",members);
+   var oneBatch=single.Invoke(batchState,new object[]{waveVerifier((uri,_)=>answer(false,"нет ответа")),null,CancellationToken.None});
+   Assert(count(oneBatch,"Checked")==8&&(bool)automatic.GetProperty("HasRemaining",members).GetValue(batchState,null),
+    "The automatic search exhausted the public list in a single turn");
+   var interrupted=Activator.CreateInstance(automatic,members,null,new object[]{largeCatalog},null);
+   var duplicate=probeType.GetField("AlreadyChecked",BindingFlags.Static|BindingFlags.NonPublic).GetValue(null);
+   single.Invoke(interrupted,new object[]{waveVerifier((uri,_)=>uri==largeCatalog[0]?duplicate:answer(false,"нет ответа")),
+    null,CancellationToken.None});
+   using(var cancel=new CancellationTokenSource()) {
+    var cancelAfterResult=new CaptureProgress<string>(message=>{
+     if(((string)message).Contains("проверено 8/120"))cancel.Cancel();
+    });
+    var cancelInBatch=waveVerifier((uri,attempt)=>{
+     if(uri==largeCatalog[8]) {Thread.Sleep(300);return answer(true,null);}
+     if(!attempt.WaitHandle.WaitOne(4500))throw new Exception("The completed public check never reported progress");
+     attempt.ThrowIfCancellationRequested();
+     return null;
+    });
+    bool batchCanceled=false;
+    try{single.Invoke(interrupted,new object[]{cancelInBatch,cancelAfterResult,cancel.Token});}
+    catch(TargetInvocationException error){batchCanceled=error.InnerException is OperationCanceledException;}
+    var partial=automatic.GetMethod("Snapshot",members).Invoke(interrupted,null);
+    Assert(batchCanceled&&count(partial,"Checked")==8&&count(partial,"Passed")==1&&count(partial,"Skipped")==1,
+     "Timeout lost a completed public check or counted duplicates and unfinished requests as failures");
+    var historyType=assembly.GetType("DevProxyApp.AiRouteSearchHistory");
+    var stage=assembly.GetType("DevProxyApp.AiRouteSearchStage");
+    var history=Activator.CreateInstance(historyType,true);
+    var setStage=historyType.GetMethod("SetStage",members);
+    setStage.Invoke(history,new[]{Enum.Parse(stage,"PublicCatalog")});
+    setStage.Invoke(history,new[]{Enum.Parse(stage,"PublicAddresses")});
+    historyType.GetMethod("Finish",members).Invoke(history,null);
+    setStage.Invoke(history,new[]{Enum.Parse(stage,"WindowsApply")});
+    var details=(string)historyType.GetMethod("Details",members).Invoke(history,new[]{true,partial,true});
+    Assert(details.Contains("Поиск остановился на этапе «Проверка публичных адресов»")&&
+     details.Contains("Публичные адреса: проверено 8 из 120")&&details.Contains("уже проверены 1")&&
+     details.Contains("Загрузка списка публичных прокси — ")&&!details.Contains("Применение настроек Windows"),
+     "The report lost public progress, mislabeled the stage or timed cleanup after cancellation");
+   }
+   var quickState=Activator.CreateInstance(automatic,members,null,new object[]{largeCatalog.Take(3).ToArray()},null);
+   using(var stalled=new ManualResetEventSlim())
+   using(var limit=new CancellationTokenSource(3500)) {
+    bool peerStopped=false;
+    var quick=waveVerifier((uri,attempt)=>{
+     if(uri==largeCatalog[1]) {
+      Assert(stalled.Wait(2500),"The public wave did not start its slower peer");
+      return answer(true,null);
+     }
+     if(uri!=largeCatalog[0])return answer(false,"нет ответа");
+     stalled.Set();
+     attempt.WaitHandle.WaitOne();
+     peerStopped=true;
+     attempt.ThrowIfCancellationRequested();
+     return null;
+    });
+    var found=single.Invoke(quickState,new object[]{quick,null,limit.Token});
+    Assert(count(found,"SelectedNumber")==2&&peerStopped&&count(found,"Checked")<3,
+     "A verified public address waited for a stalled peer or counted it as a failure");
+    var remainder=single.Invoke(quickState,new object[]{waveVerifier((uri,_)=>answer(uri==largeCatalog[0],
+     uri==largeCatalog[0]?null:"нет ответа")),null,limit.Token});
+    Assert(count(remainder,"SelectedNumber")==1&&count(remainder,"Checked")==3&&
+     !((IEnumerable<int>)scan.GetMethod("OtherPassedNumbers",members).Invoke(remainder,null)).Any(),
+     "An interrupted public probe was lost or a completed proxy was selected twice");
+   }
    var first=next.Invoke(state,new object[]{checkLarge,null,CancellationToken.None});
    int selected=count(first,"SelectedNumber");
    var backup=(IEnumerable<int>)scan.GetMethod("OtherPassedNumbers",members).Invoke(first,null);
@@ -95,14 +421,14 @@ class ProxyFailureChecks {
    configured.Add(Activator.CreateInstance(routeType,members,null,new object[]{"DNS",null,"dns.dagami.ru",false},null));
    configured.Add(Activator.CreateInstance(routeType,members,null,new object[]{"Known combination","http://192.0.2.73:8080","dns.dagami.ru",true},null));
    var combinations=(IEnumerable)assembly.GetType("DevProxyApp.AutomaticAiRoute").GetMethod("PublicProxyCombinations",
-    BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{resumed,configured});
+    BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{resumed,configured,false});
    Assert(combinations.Cast<object>().Select(route=>(string)routeType.GetField("Proxy",members).GetValue(route))
     .SequenceEqual(new[]{"http://192.0.2.1:8080","http://192.0.2.79:8080","http://192.0.2.115:8080"}),
     "Combined search retried an existing route or missed a responding proxy");
   }
   var canceled=Activator.CreateInstance(automatic,members,null,new object[]{largeCatalog},null);
   bool stopped=false;
-  try {next.Invoke(canceled,new object[]{verifier(_=>{throw new Exception("Unexpected probe after cancellation");}),null,new CancellationToken(true)});}
+  try {next.Invoke(canceled,new object[]{waveVerifier((_,attempt)=>{throw new Exception("Unexpected probe after cancellation");}),null,new CancellationToken(true)});}
   catch(TargetInvocationException error) {stopped=error.InnerException is OperationCanceledException;}
   Assert(stopped,"Cancel did not stop dispatching new proxy checks");
   var server=new TcpListener(IPAddress.Loopback,0);
@@ -123,7 +449,7 @@ class ProxyFailureChecks {
   try {
    var upstream=new Uri("http://127.0.0.1:"+((IPEndPoint)server.LocalEndpoint).Port);
    var check=assembly.GetType("DevProxyApp.AutomaticAiRoute").GetMethod("ProbePublic",BindingFlags.Static|BindingFlags.NonPublic);
-   var refusal=check.Invoke(null,new object[]{upstream,"Codex"});
+   var refusal=check.Invoke(null,new object[]{upstream,"Codex",CancellationToken.None,false});
    Assert((bool)probeType.GetField("Responded",members).GetValue(refusal)&&probeType.GetField("Failure",members).GetValue(refusal)!=null,
     "The bridge reported an actual upstream 403 as no response or a usable route");
   } finally {server.Stop();worker.Join(1000);}
@@ -224,12 +550,28 @@ class ProxyFailureChecks {
   var proxy=route.GetField("Proxy",fields);
   var publicFlag=route.GetField("PublicProxy",fields);
   var parameter=Expression.Parameter(route);
+  var attemptToken=Expression.Parameter(typeof(CancellationToken));
   Func<Func<object,string>,Delegate> probe=behavior=>Expression.Lambda(
-   typeof(Func<,>).MakeGenericType(route,typeof(string)),
-   Expression.Invoke(Expression.Constant(behavior),Expression.Convert(parameter,typeof(object))),parameter).Compile();
+   typeof(Func<,,>).MakeGenericType(route,typeof(CancellationToken),typeof(string)),
+   Expression.Invoke(Expression.Constant(behavior),Expression.Convert(parameter,typeof(object))),parameter,attemptToken).Compile();
   Func<IList,Func<object,string>,Func<string>,Delegate,object> choose=(routes,verifyRoute,publicSearch,combinations)=>
-   select.Invoke(null,new object[]{routes,probe(verifyRoute),publicSearch,null,combinations,CancellationToken.None});
-  var plan=(IList)candidates.Invoke(null,new object[]{"Antigravity",null,true,"http://127.0.0.1:1234","dns.dagami.ru",true});
+   select.Invoke(null,new object[]{routes,probe(verifyRoute),publicSearch,null,combinations,CancellationToken.None,null,null,null,false});
+  var plan=(IList)candidates.Invoke(null,new object[]{"Antigravity",null,true,"http://127.0.0.1:1234","dns.dagami.ru",true,null});
+  const string reserve="https://reserve.example:443";
+  var withReserve=(IList)candidates.Invoke(null,new object[]{"Antigravity",null,false,"http://127.0.0.1:1234","dns.dagami.ru",true,reserve});
+  var configuredReserve=withReserve.Cast<object>().First(candidate=>(string)proxy.GetValue(candidate)==reserve&&dns.GetValue(candidate)==null);
+  var remembered=withReserve.Cast<object>().First(candidate=>(string)proxy.GetValue(candidate)=="direct");
+  var priorities=Array.CreateInstance(route,2);
+  priorities.SetValue(remembered,0);priorities.SetValue(configuredReserve,1);
+  var selectedField=assembly.GetType("DevProxyApp.AiRouteSelection").GetField("Route",fields);
+  var attempted=new List<object>();
+  var preferredResult=select.Invoke(null,new object[]{withReserve,probe(item=>{lock(attempted)attempted.Add(item);return null;}),null,null,null,CancellationToken.None,priorities,null,null,false});
+  Assert(ReferenceEquals(selectedField.GetValue(preferredResult),remembered)&&attempted.Contains(configuredReserve)&&attempted.Count<=4,
+   "The prior route should win while the same wave also checks a different upstream");
+  attempted.Clear();
+  var reserveResult=select.Invoke(null,new object[]{withReserve,probe(item=>{lock(attempted)attempted.Add(item);return ReferenceEquals(item,remembered)?"timed out":null;}),null,null,null,CancellationToken.None,priorities,null,null,false});
+  Assert(ReferenceEquals(selectedField.GetValue(reserveResult),configuredReserve)&&attempted.Contains(remembered)&&attempted.Count<=4,
+   "A configured HTTPS reserve was skipped after the previous route failed");
   var stage=chooser.GetMethod("Stage",flags);
   var stages=plan.Cast<object>().Select(item=>(int)stage.Invoke(null,new[]{item})).ToArray();
   Assert(stages[0]==0&&stages.Contains(1)&&stages.Contains(2)&&stages.SequenceEqual(stages.OrderBy(value=>value)),
@@ -297,9 +639,9 @@ class ProxyFailureChecks {
   Assert(!recovery.Contains(plan[0]),"Explicit retry returned to the reported route");
   Assert(plan.Cast<object>().Count(item=>(string)dns.GetValue(item)=="https://test-dns.dagami.ru/dns-query"&&proxy.GetValue(item)==null)==1,
    "Antigravity needs an independent Dagami DoH candidate");
-  var nonGoogle=(IList)candidates.Invoke(null,new object[]{"Codex",null,false,"http://127.0.0.1:1234","dns.dagami.ru",false});
+  var nonGoogle=(IList)candidates.Invoke(null,new object[]{"Codex",null,false,"http://127.0.0.1:1234","dns.dagami.ru",false,null});
   Assert(nonGoogle.Cast<object>().Any(item=>proxy.GetValue(item)==null&&dns.GetValue(item)!=null),"Codex skipped DNS selection");
-  var gemini=(IList)candidates.Invoke(null,new object[]{"Gemini",null,false,"http://127.0.0.1:1234","dns.dagami.ru",false});
+  var gemini=(IList)candidates.Invoke(null,new object[]{"Gemini",null,false,"http://127.0.0.1:1234","dns.dagami.ru",false,null});
   Assert(gemini.Cast<object>().Any(item=>(int)stage.Invoke(null,new[]{item})==2),"Gemini skipped the combined stage");
   int publicBeforeCombined=0;
   var chosen=choose(plan,candidate=>{
@@ -313,28 +655,31 @@ class ProxyFailureChecks {
   Assert(Object.ReferenceEquals(winner.GetValue(chosen),combo),"Failed route was chosen before verified alternative");
    var none=choose(plan,candidate=>"HTTP 429",null,null);
   Assert(winner.GetValue(none)==null,"A throttled route was chosen with public fallback disabled");
-  int fetches=0;
-   var fallback=choose(plan,candidate=>"HTTP 502",()=>{fetches++;return "http://192.0.2.4:8080";},null);
+  int fetches=0, slowRoutes=0;
+   var fallback=choose(plan,candidate=>{Interlocked.Increment(ref slowRoutes);return "HTTP 502";},()=>{
+    fetches++;
+    Assert(slowRoutes>0&&slowRoutes<=4,"The public fallback waited behind every configured DNS route");
+    return "http://192.0.2.4:8080";
+   },null);
   Assert(fetches==1&&(bool)publicFlag.GetValue(winner.GetValue(fallback)),"Public fallback failed or ran more than once");
    var ready=choose(plan,candidate=>ReferenceEquals(candidate,plan[0])?"HTTP 403":null,null,null);
    var alternates=(IList)ready.GetType().GetField("Alternatives",fields).GetValue(ready);
-   Assert(ReferenceEquals(winner.GetValue(ready),plan[1])&&alternates.Cast<object>().SequenceEqual(plan.Cast<object>().Skip(2).Take(2)),
-    "Verified alternatives were lost or ranked by completion order");
+   var own=plan.Cast<object>().First(item=>(string)proxy.GetValue(item)=="http://127.0.0.1:1234"&&dns.GetValue(item)==null);
+   Assert(ReferenceEquals(winner.GetValue(ready),own)&&alternates.Cast<object>().SequenceEqual(plan.Cast<object>().Skip(1).Take(2)),
+    "A different upstream was left behind equivalent DNS variations, or alternatives were lost");
    var interrupted=choose(plan,candidate=>{
     if(ReferenceEquals(candidate,plan[0]))throw new IOException();
     return null;
    },null,null);
-   Assert(ReferenceEquals(winner.GetValue(interrupted),plan[1]),"One transient I/O failure stopped route selection");
-   var fast=choose(plan,candidate=>{
-    if((int)stage.Invoke(null,new[]{candidate})!=0)throw new Exception("Unnecessary lower priority probe");
-    return null;
-   },null,null);
+   Assert(ReferenceEquals(winner.GetValue(interrupted),own),"One transient I/O failure stopped route selection");
+   var firstWave=new HashSet<object>();
+   var fast=choose(plan,candidate=>{lock(firstWave)firstWave.Add(candidate);return null;},null,null);
    var fastProgress=fast.GetType().GetField("Progress",fields).GetValue(fast);
    Assert((int)fastProgress.GetType().GetField("Checked",fields).GetValue(fastProgress)==4,
-    "A healthy first wave failed to skip unneeded checks");
+    "A healthy first wave checked more candidates than necessary");
    var remaining=(IList)fast.GetType().GetField("Remaining",fields).GetValue(fast);
-   Assert(remaining.Cast<object>().SequenceEqual(plan.Cast<object>().Skip(4)),
-    "Selection discarded untested routes that should be tried if Windows rejects the winner");
+   Assert(firstWave.Contains(own)&&remaining.Cast<object>().SequenceEqual(plan.Cast<object>().Where(item=>!firstWave.Contains(item))),
+    "Selection left a configured proxy behind DNS variants or discarded untested routes");
    var publicCombo=Activator.CreateInstance(route,fields,null,new object[]{"Combined public","http://192.0.2.115:8080","dns.dagami.ru",true},null);
    var combinationFactory=Expression.Lambda(typeof(Func<>).MakeGenericType(typeof(IEnumerable<>).MakeGenericType(route)),
     Expression.NewArrayInit(route,Expression.Constant(publicCombo,route))).Compile();
@@ -486,6 +831,10 @@ class ProxyFailureChecks {
   CheckAntigravityModelFeedback();
   CheckAutomaticAiRoutes();
   CheckPublicProxyScan();
+  CheckProbeCancellation();
+  CheckSearchBudgetAndSources();
+  CheckFairSearchAcrossWaves();
+  CheckRuntimeHttpsReserve();
   string builtInPac=SelectiveProxyRules.BuiltInPac(53200);
   Assert(builtInPac.Contains("gemini.google.com")&&builtInPac.Contains("ttvnw.net")&&!builtInPac.Contains("test-dns.dagami.ru"),"Packaged PAC rules are missing or route the gateway");
   Assert(!builtInPac.Contains("PROXY 127.0.0.1:53200; DIRECT"),"Browser fallback leaked into Windows PAC");

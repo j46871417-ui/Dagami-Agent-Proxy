@@ -769,6 +769,27 @@ namespace DevProxyApp
 
         private string _authHeader;
         private ManagedAccess _managed;
+        private volatile HttpsProxyFailover _httpsFailover;
+        private bool _resolveBeforeProxy;
+
+        internal bool IsHttpsReserveInUse {
+            get {
+                var failover=_httpsFailover;
+                return failover!=null&&failover.IsUsingReserve;
+            }
+        }
+
+        internal void ConfigureHttpsReserve(string reserve) {
+            Uri endpoint;
+            if(_upstreamHost==null||!UpstreamProxyDiagnostics.TryParse(reserve,out endpoint)||
+               endpoint.Scheme!=Uri.UriSchemeHttps||IsBridgeEndpoint(endpoint,BoundPort)||
+               _isHttps&&endpoint.Port==_upstreamPort&&string.Equals(endpoint.IdnHost.Trim('[',']'),_upstreamHost,StringComparison.OrdinalIgnoreCase)) {
+                _httpsFailover=null;
+                return;
+            }
+            var existing=_httpsFailover;
+            if(existing==null||existing.Endpoint.AbsoluteUri!=endpoint.AbsoluteUri)_httpsFailover=new HttpsProxyFailover(endpoint);
+        }
 
         private ScopedDnsResolver _scopedDns;
 
@@ -833,16 +854,28 @@ namespace DevProxyApp
         public bool ServesSelectivePac { get { return _running; } }
         private RouteHealth _routeHealth = new RouteHealth();
 
-        public bool Start(int port, string proxyUrl, string dnsHost = null)
+        public bool Start(int port, string proxyUrl, string dnsHost = null) {
+            return StartCore(port,proxyUrl,dnsHost,CancellationToken.None,false);
+        }
 
+        internal bool StartProfile(int port,string proxyUrl,string dnsHost,bool profileDns) {
+            return StartCore(port,proxyUrl,dnsHost,CancellationToken.None,profileDns);
+        }
+
+        internal bool StartForProbe(string proxyUrl,string dnsHost,CancellationToken token,bool profileDns=false) {
+            return StartCore(0,proxyUrl,dnsHost,token,profileDns);
+        }
+
+        private bool StartCore(int port,string proxyUrl,string dnsHost,CancellationToken token,bool profileDns)
         {
-
+            token.ThrowIfCancellationRequested();
             try
 
             {
 
                 if (_running) throw new InvalidOperationException("Мост уже запущен.");
                 Volatile.Write(ref _upstreamAnswered, 0);
+                _httpsFailover=null;
 
                 if (port < 0 || port > 65535) throw new ArgumentOutOfRangeException("port");
 
@@ -905,8 +938,11 @@ namespace DevProxyApp
 
                 }
 
-                _scopedDns = string.IsNullOrWhiteSpace(dnsHost) ? null : new ScopedDnsResolver(dnsHost);
-                SelectedDnsProvider = _scopedDns == null ? null : DnsProviders.PrimaryProvider(dnsHost);
+                _scopedDns = string.IsNullOrWhiteSpace(dnsHost) ? null : new ScopedDnsResolver(dnsHost,token,profileDns);
+                _resolveBeforeProxy=profileDns&&_upstreamHost!=null;
+                SelectedDnsProvider = _scopedDns == null ? null :
+                    _scopedDns.ProfileDnsProvider??DnsProviders.PrimaryProvider(dnsHost,token);
+                token.ThrowIfCancellationRequested();
 
                 var ports = new List<int>();
 
@@ -985,6 +1021,7 @@ namespace DevProxyApp
 
             {
 
+                token.ThrowIfCancellationRequested();
                 Logger.Trace("[-] Ошибка запуска моста на порту " + port + ": " + ex.Message);
 
                 return false;
@@ -1264,11 +1301,11 @@ namespace DevProxyApp
 
                             routedHost = host;
 
-                            Logger.Trace("[DNS] " + host + " → " + dnsEndpoint + ":443 через Smart DNS напрямую; SNI сохраняется клиентом.");
+                            Logger.Trace("[DNS] " + host + " → " + dnsEndpoint + (_resolveBeforeProxy?":443 через прокси.":":443 через Smart DNS напрямую."));
 
                         } catch (Exception dnsError) {
 
-                            if (_upstreamHost == null || !(dnsError is IOException || dnsError is SocketException || dnsError is TimeoutException || dnsError is AuthenticationException)) throw;
+                            if (_resolveBeforeProxy || _upstreamHost == null || !(dnsError is IOException || dnsError is SocketException || dnsError is TimeoutException || dnsError is AuthenticationException)) throw;
 
                             Logger.Trace(connection + " Smart DNS недоступен; используется настроенный внешний прокси (" + dnsError.GetType().Name + ").");
 
@@ -1285,8 +1322,21 @@ namespace DevProxyApp
                 Stream upstreamStream = null;
 
                 bool isDirect = false;
+                var failover = _httpsFailover;
+                bool configuredTunnel = _upstreamHost!=null&&method.Equals("CONNECT",StringComparison.OrdinalIgnoreCase)&&
+                    (dnsEndpoint==null?failover!=null:_resolveBeforeProxy);
+                byte[] initialProxyData=null;
 
-                if (dnsEndpoint == null && _upstreamHost == null)
+                if (configuredTunnel) {
+                    phase="upstream-CONNECT";
+                    string authority=dnsEndpoint==null?target:dnsEndpoint.ToString()+":443";
+                    var tunnel=failover==null?OpenConfiguredTunnel(authority,null):
+                        failover.Open(()=>OpenConfiguredTunnel(authority,null),()=>OpenConfiguredTunnel(authority,failover.Endpoint));
+                    upstream=tunnel.Socket;
+                    upstreamStream=tunnel.Stream;
+                    initialProxyData=tunnel.InitialData;
+                }
+                else if (dnsEndpoint == null && _upstreamHost == null)
 
                 {
 
@@ -1334,7 +1384,7 @@ namespace DevProxyApp
 
                 }
 
-                if (dnsEndpoint != null || isDirect)
+                if (dnsEndpoint != null || isDirect || configuredTunnel)
 
                 {
 
@@ -1350,6 +1400,7 @@ namespace DevProxyApp
                         tunnelEstablished = true;
 
                         NoteAntigravityApiConnection(requestDestination, peerPid, dnsEndpoint, dnsSource);
+                        if (initialProxyData!=null)clientStream.Write(initialProxyData,0,initialProxyData.Length);
                         if (bodyOffset < totalRead) upstreamStream.Write(buffer, bodyOffset, totalRead - bodyOffset);
 
                         if (routedHost != null) lock (_routeLock)
@@ -1618,19 +1669,62 @@ namespace DevProxyApp
 
         }
 
-        private TcpClient ConnectUpstream(IPAddress endpoint, out Stream stream)
+        private sealed class UpstreamTunnel {
+            internal TcpClient Socket;
+            internal Stream Stream;
+            internal byte[] InitialData;
+        }
+
+        private UpstreamTunnel OpenConfiguredTunnel(string authority,Uri reserve) {
+            Stream stream;
+            var socket=ConnectUpstream(null,out stream,reserve);
+            try {
+                var tunnel=new UpstreamTunnel{Socket=socket,Stream=stream};
+                if(reserve==null&&_socksProxy!=null) {
+                    var target=HttpDestination("CONNECT",authority,"");
+                    UpstreamProxyDiagnostics.ConnectSocks(stream,_socksProxy,target.IdnHost,target.Port);
+                } else {
+                    string auth=_authHeader;
+                    if(reserve!=null)auth=string.IsNullOrEmpty(reserve.UserInfo)?null:
+                        "Basic "+Convert.ToBase64String(Encoding.UTF8.GetBytes(Uri.UnescapeDataString(reserve.UserInfo)));
+                    string request=reserve==null&&_managed!=null?_managed.ConnectRequest(authority):
+                        "CONNECT "+authority+" HTTP/1.1\r\nHost: "+authority+"\r\n"+
+                        (auth==null?"":"Proxy-Authorization: "+auth+"\r\n")+"\r\n";
+                    byte[] wire=Encoding.ASCII.GetBytes(request);
+                    stream.Write(wire,0,wire.Length);
+                    stream.Flush();
+                    byte[] response=new byte[16384];
+                    int length=ReadConnectResponse(stream,response);
+                    var header=Encoding.ASCII.GetString(response,0,length);
+                    int status=ConnectStatus(header);
+                    Volatile.Write(ref _upstreamAnswered,1);
+                    if(status<200||status>=300)throw new UpstreamConnectException(status);
+                    int end=header.IndexOf("\r\n\r\n",StringComparison.Ordinal)+4;
+                    if(end<length) {
+                        tunnel.InitialData=new byte[length-end];
+                        Buffer.BlockCopy(response,end,tunnel.InitialData,0,length-end);
+                    }
+                }
+                return tunnel;
+            } catch {
+                CloseConnection(socket);
+                throw;
+            }
+        }
+
+        private TcpClient ConnectUpstream(IPAddress endpoint, out Stream stream, Uri reserve=null)
 
         {
 
-            if (endpoint == null && _managed != null) return _managed.ConnectTls(out stream);
+            if (endpoint == null && reserve==null && _managed != null) return _managed.ConnectTls(out stream);
             var tcp = new TcpClient();
 
             try {
 
                 tcp.NoDelay = true;
-                string connectHost = endpoint == null ? _upstreamHost : endpoint.ToString();
-                int connectPort = endpoint == null ? _upstreamPort : 443;
-                int connectTimeout = endpoint == null ? 8000 : 4500;
+                string connectHost = reserve!=null ? reserve.IdnHost.Trim('[',']') : endpoint==null ? _upstreamHost : endpoint.ToString();
+                int connectPort = reserve!=null ? reserve.Port : endpoint==null ? _upstreamPort : 443;
+                int connectTimeout = reserve!=null ? 3500 : endpoint==null ? 8000 : 4500;
                 try {
                     var result = tcp.BeginConnect(connectHost, connectPort, null, null);
                     using (result.AsyncWaitHandle) {
@@ -1648,7 +1742,7 @@ namespace DevProxyApp
                     }
                 }
 
-                stream = tcp.GetStream(); stream.ReadTimeout = 15000; stream.WriteTimeout = 15000;
+                stream = tcp.GetStream(); stream.ReadTimeout = reserve==null?15000:6000; stream.WriteTimeout = stream.ReadTimeout;
 
                 if (endpoint != null && ConfigManager.Instance.DnsObfuscation) {
 
@@ -1660,9 +1754,10 @@ namespace DevProxyApp
 
                 }
 
-                if (endpoint == null && _isHttps) {
+                if (endpoint == null && (_isHttps || reserve!=null)) {
 
-                    var tls = TlsDiagnostics.Connect(stream, _upstreamHost, "https-proxy", 15000);
+                    var tls = TlsDiagnostics.Connect(stream, reserve==null?_upstreamHost:reserve.IdnHost,
+                        "https-proxy", reserve==null?15000:5000);
 
                     stream = tls;
 
@@ -2038,11 +2133,116 @@ namespace DevProxyApp
 
         }
 
-        public string LastProxy { get; set; }
+        private string _lastProxy;
+        public string LastProxy {
+            get { return _lastProxy; }
+            set {
+                if(_lastProxy!=value){ActiveAutomaticHttpsReserve=false;ActiveExternalDns=false;}
+                _lastProxy=value;
+            }
+        }
+        internal bool ActiveAutomaticHttpsReserve { get; set; }
         public string CustomProxy { get; set; }
+        internal string AutomaticHttpsReserve { get; private set; }
+        internal bool AutomaticHttpsFailover { get; private set; }
+        internal bool ActiveExternalDns { get; set; }
+        internal string SelectedExternalClient { get; private set; }
+        private Dictionary<string,string[]> _externalProfiles=new Dictionary<string,string[]>();
+
+        internal ExternalConnectionProfile SavedExternalProfile(string id) {
+            string[] record;
+            return id!=null&&_externalProfiles.TryGetValue(id,out record)&&record!=null&&record.Length==2?
+                new ExternalConnectionProfile(record[0],record[1]):null;
+        }
+
+        internal ExternalConnectionProfile SelectedExternalProfile(string mode,string proxy) {
+            var profile=mode=="custom"?SavedExternalProfile(SelectedExternalClient):null;
+            return profile!=null&&profile.Proxy==proxy?profile:null;
+        }
+
+        internal void SaveExternalProfile(string id,string proxy,string dns,int bridgePort) {
+            var profile=ApplicationRuntime.ExternalProfile(id,proxy,dns,bridgePort);
+            ChangeConnection(cfg=>{
+                var profiles=new Dictionary<string,string[]>(_externalProfiles);
+                profiles[id]=new[]{profile.Proxy,profile.Dns};
+                cfg._externalProfiles=profiles;
+                cfg.SetProxySelectionDraft("custom",profile.Proxy,cfg.SavedProxyRequireGemini);
+                cfg.SelectedExternalClient=id;
+            });
+        }
+
+        internal bool UsesProfileDns(string proxy,string dns) {
+            if(dns==null)return false;
+            proxy=ApplicationRuntime.IsDirectProxyValue(proxy)?"direct":proxy;
+            var profile=SelectedExternalProfile(SelectedProxyMode,proxy);
+            return (ActiveExternalDns&&LastProxy==proxy&&DnsHost==dns)||(profile!=null&&profile.Dns==dns);
+        }
+
+        internal string HttpsReserveFor(string primary,bool publicProxy) {
+            if(!AutomaticHttpsFailover||publicProxy||ApplicationRuntime.IsDirectProxyValue(primary)||
+               string.IsNullOrEmpty(AutomaticHttpsReserve))return null;
+            Uri address,backup;
+            if(UpstreamProxyDiagnostics.TryParse(primary,out address)&&
+               UpstreamProxyDiagnostics.TryParse(AutomaticHttpsReserve,out backup)&&address.Authority==backup.Authority&&
+               address.Scheme==backup.Scheme)return null;
+            return AutomaticHttpsReserve;
+        }
+        private Dictionary<string,string[]> _verifiedAiRoutes = new Dictionary<string,string[]>();
+        const string AntigravityLaunchRouteKey = "AntigravityLaunch";
+        internal AiRoute VerifiedAiRoute(string service) {
+            string[] record;
+            if(!_verifiedAiRoutes.TryGetValue(service,out record)||record==null||(record.Length!=3&&record.Length!=4))return null;
+            return new AiRoute("Последний рабочий маршрут",record[0],record[1],record[2]=="public") {
+                ProfileDns=record.Length==4?(bool?)(record[3]=="profile-dns"):null
+            };
+        }
+        internal void RememberVerifiedAiRoute(string service,AiRoute route) {
+            var updated=new Dictionary<string,string[]>(_verifiedAiRoutes);
+            string access=route.PublicProxy?"public":"";
+            updated[service]=route.ProfileDns.HasValue
+                ?new[]{route.Proxy,route.Dns,access,route.ProfileDns.Value?"profile-dns":""}
+                :new[]{route.Proxy,route.Dns,access};
+            _verifiedAiRoutes=updated;
+        }
+        internal bool HasAntigravityLaunchRoute {
+            get { return _verifiedAiRoutes.ContainsKey(AntigravityLaunchRouteKey); }
+        }
+        internal AiRoute AntigravityLaunchRoute() {
+            var route=VerifiedAiRoute(AntigravityLaunchRouteKey);
+            return route!=null&&ManagedAccess.IsProfile(route.Proxy)&&!ManagedAccess.HasActiveDevice()?null:route;
+        }
+        internal void SaveAntigravityLaunchRoute(AiRoute route) {
+            ChangeConnection(cfg=>{
+                var saved=new AiRoute(route.Name,route.Proxy,route.Dns,route.PublicProxy) {
+                    ProfileDns=route.ProfileDns??cfg.UsesProfileDns(route.Proxy,route.Dns)
+                };
+                cfg.RememberVerifiedAiRoute(AntigravityLaunchRouteKey,saved);
+                cfg.RememberVerifiedAiRoute("Antigravity",saved);
+            });
+        }
+        internal void ClearAntigravityLaunchRoute() {
+            if(!HasAntigravityLaunchRoute)return;
+            ChangeConnection(cfg=>{
+                var updated=new Dictionary<string,string[]>(cfg._verifiedAiRoutes);
+                updated.Remove(AntigravityLaunchRouteKey);
+                updated.Remove("Antigravity");
+                cfg._verifiedAiRoutes=updated;
+            });
+        }
+        internal void SaveAutomaticHttpsReserve(string proxy,bool enableFailover=false) {
+            if(!string.IsNullOrEmpty(proxy)){
+                Uri address;
+                if(!UpstreamProxyDiagnostics.TryParse(proxy,out address)||address.Scheme!=Uri.UriSchemeHttps)
+                    throw new ArgumentException("Укажите резервный прокси в формате https://имя:порт.");
+            }
+            ChangeConnection(cfg=>{
+                cfg.AutomaticHttpsReserve=proxy;
+                cfg.AutomaticHttpsFailover=enableFailover&&!string.IsNullOrEmpty(proxy);
+            });
+        }
         public bool PublicProxySelected { get; set; }
         public string SavedCustomProxy {
-            get { return PublicProxySelected || ManagedAccess.IsProfile(LastProxy) || string.IsNullOrWhiteSpace(LastProxy) ? CustomProxy ?? "" : LastProxy; }
+            get { return PublicProxySelected || ManagedAccess.IsProfile(LastProxy) || ActiveAutomaticHttpsReserve || string.IsNullOrWhiteSpace(LastProxy) ? CustomProxy ?? "" : LastProxy; }
         }
         internal void SelectCustomRoute(string proxy) { SelectExplicitProxy(proxy,false); }
         internal void SelectPublicRoute(string proxy) { SelectExplicitProxy(proxy,true); }
@@ -2051,6 +2251,9 @@ namespace DevProxyApp
             ChangeConnection(cfg => {
                 cfg.CustomProxy = publicProxy ? cfg.SavedCustomProxy : proxy;
                 cfg.LastProxy = proxy;
+                cfg.ActiveAutomaticHttpsReserve = false;
+                cfg.ActiveExternalDns = false;
+                cfg.SelectedExternalClient = null;
                 cfg.PublicProxySelected = publicProxy;
                 cfg.UseProxy = true;
                 cfg.UseDagamiDns = false;
@@ -2071,6 +2274,7 @@ namespace DevProxyApp
         }
         internal void SetProxySelectionDraft(string mode,string address,bool requireGemini) {
             if (mode != "key" && mode != "paid" && mode != "public" && mode != "custom") throw new ArgumentException("Неизвестный источник прокси.");
+            if(mode!="custom"||address!=SavedProxyAddress)SelectedExternalClient=null;
             SavedProxyMode=mode;SavedProxyAddress=address;SavedProxyRequireGemini=requireGemini;
         }
         public bool UseProxy { get; set; }
@@ -2237,6 +2441,17 @@ namespace DevProxyApp
                     sb.AppendFormat("  \"saved_proxy_address_protected\": \"{0}\",\n", EscapeJson(ProtectString(SavedProxyAddress)));
                     sb.AppendFormat("  \"saved_proxy_require_gemini\": {0},\n", SavedProxyRequireGemini ? "true" : "false");
                 }
+                if (!string.IsNullOrEmpty(AutomaticHttpsReserve))
+                    sb.AppendFormat("  \"automatic_https_reserve_protected\": \"{0}\",\n", EscapeJson(ProtectString(AutomaticHttpsReserve)));
+                if (AutomaticHttpsFailover) sb.AppendLine("  \"automatic_https_failover\": true,");
+                if (ActiveExternalDns) sb.AppendLine("  \"active_external_dns\": true,");
+                if (SelectedExternalClient!=null)
+                    sb.AppendFormat("  \"selected_external_client\": \"{0}\",\n", EscapeJson(SelectedExternalClient));
+                if (_externalProfiles.Count>0)
+                    sb.AppendFormat("  \"external_profiles_protected\": \"{0}\",\n", EscapeJson(ProtectString(new JavaScriptSerializer().Serialize(_externalProfiles))));
+                if (ActiveAutomaticHttpsReserve) sb.AppendLine("  \"active_automatic_https_reserve\": true,");
+                if (_verifiedAiRoutes.Count>0)
+                    sb.AppendFormat("  \"verified_ai_routes_protected\": \"{0}\",\n", EscapeJson(ProtectString(new JavaScriptSerializer().Serialize(_verifiedAiRoutes))));
                 string customProxy = SavedCustomProxy;
                 if (!string.IsNullOrEmpty(customProxy) && customProxy != LastProxy)
                     sb.AppendFormat("  \"custom_proxy_protected\": \"{0}\",\n", EscapeJson(ProtectString(customProxy)));
@@ -2366,15 +2581,21 @@ namespace DevProxyApp
             string proxy = LastProxy, customProxy = CustomProxy, dns = DnsHost, dpiMode = DpiDesyncMode;
             bool useProxy = UseProxy, useDns = UseDagamiDns, obfuscation = DnsObfuscation, block = BlockAntigravityUpdates;
             bool prepare = PrepareAntigravityClient, systemEnv = SetSystemEnv, publicProxy = PublicProxySelected;
-            string savedMode = SavedProxyMode, savedAddress = SavedProxyAddress;
-            bool savedGemini = SavedProxyRequireGemini;
+            string savedMode = SavedProxyMode, savedAddress = SavedProxyAddress, reserve = AutomaticHttpsReserve;
+            var verifiedAiRoutes = _verifiedAiRoutes;
+            var externalProfiles = _externalProfiles;
+            string externalClient = SelectedExternalClient;
+            bool activeExternalDns = ActiveExternalDns, httpsFailover = AutomaticHttpsFailover;
+            bool savedGemini = SavedProxyRequireGemini, activeReserve = ActiveAutomaticHttpsReserve;
             try {
                 update(this);
                 if (!Save()) throw new IOException(LastSaveError);
             } catch {
                 PublicProxySelected = publicProxy;
                 SavedProxyMode = savedMode; SavedProxyAddress = savedAddress; SavedProxyRequireGemini = savedGemini;
-                LastProxy = proxy; CustomProxy = customProxy; DnsHost = dns; DpiDesyncMode = dpiMode;
+                AutomaticHttpsReserve = reserve; _verifiedAiRoutes = verifiedAiRoutes;
+                _externalProfiles = externalProfiles; SelectedExternalClient = externalClient; AutomaticHttpsFailover = httpsFailover;
+                LastProxy = proxy; ActiveAutomaticHttpsReserve = activeReserve; ActiveExternalDns = activeExternalDns; CustomProxy = customProxy; DnsHost = dns; DpiDesyncMode = dpiMode;
                 UseProxy = useProxy; UseDagamiDns = useDns; DnsObfuscation = obfuscation; BlockAntigravityUpdates = block;
                 PrepareAntigravityClient = prepare; SetSystemEnv = systemEnv;
                 throw;
@@ -2387,7 +2608,20 @@ namespace DevProxyApp
             var selection = string.IsNullOrWhiteSpace(json) || json.Length > 1024*1024 ? null :
                 new JavaScriptSerializer { MaxJsonLength=1024*1024 }.DeserializeObject(json) as Dictionary<string,object>;
             if (selection == null) throw new InvalidDataException("Некорректный файл настроек.");
-            object selectedMode, selectedAddress, selectedGemini;
+            object selectedMode, selectedAddress, selectedGemini, reserve, verifiedRoutes, activeReserve;
+            object external, externalRecords, activeExternal, useFailover;
+            _externalProfiles = selection.TryGetValue("external_profiles_protected",out externalRecords)
+                ? new JavaScriptSerializer().Deserialize<Dictionary<string,string[]>>(UnprotectString(externalRecords as string ?? "") ?? "{}")
+                  ?? new Dictionary<string,string[]>()
+                : new Dictionary<string,string[]>();
+            string externalId=selection.TryGetValue("selected_external_client",out external)?external as string:null;
+            SelectedExternalClient=SavedExternalProfile(externalId)==null?null:externalId;
+            AutomaticHttpsFailover=selection.TryGetValue("automatic_https_failover",out useFailover)&&object.Equals(useFailover,true);
+            AutomaticHttpsReserve = selection.TryGetValue("automatic_https_reserve_protected",out reserve) ? UnprotectString(reserve as string ?? "") : null;
+            _verifiedAiRoutes = selection.TryGetValue("verified_ai_routes_protected",out verifiedRoutes)
+                ? new JavaScriptSerializer().Deserialize<Dictionary<string,string[]>>(UnprotectString(verifiedRoutes as string ?? "") ?? "{}")
+                  ?? new Dictionary<string,string[]>()
+                : new Dictionary<string,string[]>();
             string mode = selection.TryGetValue("saved_proxy_mode",out selectedMode) ? selectedMode as string : null;
             SavedProxyMode = mode == "key" || mode == "paid" || mode == "public" || mode == "custom" ? mode : null;
             SavedProxyAddress = selection.TryGetValue("saved_proxy_address_protected",out selectedAddress) ? UnprotectString(selectedAddress as string ?? "") : null;
@@ -2410,6 +2644,8 @@ namespace DevProxyApp
 
             }
 
+            ActiveAutomaticHttpsReserve = selection.TryGetValue("active_automatic_https_reserve",out activeReserve) && object.Equals(activeReserve,true);
+            ActiveExternalDns = selection.TryGetValue("active_external_dns",out activeExternal)&&object.Equals(activeExternal,true);
             Match customProxy = Regex.Match(json, @"\""custom_proxy_protected\""\s*:\s*\""([^\""]*)\""");
             if (customProxy.Success) CustomProxy = UnprotectString(UnescapeJson(customProxy.Groups[1].Value));
             // set_system_env
@@ -4325,13 +4561,14 @@ namespace DevProxyApp
                     if (dnsHost != null && !ManagedAccess.IsProfile(proxyUrl)) DnsProviders.Initialize();
                     _rescueBridge = new LocalProxyBridge();
 
-                    if (_rescueBridge.Start(preferredPort, proxyUrl, dnsHost))
+                    if (_rescueBridge.StartProfile(preferredPort,proxyUrl,dnsHost,settings.UsesProfileDns(proxyUrl,dnsHost)))
 
                     {
 
                         _bridgePort = _rescueBridge.BoundPort;
                         bool isPublic = candidate == null ? settings.UseProxy && settings.PublicProxySelected : candidate.PublicProxy;
                         _rescueAiRoute = new AiRoute("Текущий маршрут", proxyUrl, dnsHost, isPublic);
+                        if(candidate==null)_rescueBridge.ConfigureHttpsReserve(settings.HttpsReserveFor(proxyUrl,isPublic));
 
                         Logger.Log("[+] Спасательный мост запущен на 127.0.0.1:" + _bridgePort);
 
@@ -4392,21 +4629,6 @@ namespace DevProxyApp
 
             error = null;
 
-            try { string validatedRoute = ConfigManager.Instance.EffectiveProxy; }
-            catch (IOException routeError) { error = routeError.Message; return false; }
-            if (_bridgePort <= 0) RestartRescueBridge();
-            if (_bridgePort <= 0)
-
-            {
-
-                error = ManagedAccess.IsProfile(ConfigManager.Instance.EffectiveProxy) && !ManagedAccess.HasActiveDevice()
-                    ? "Откройте Dagami и привяжите устройство через Telegram в разделе «Подключение»."
-                    : "Не удалось запустить прокси. Проверьте подключение в Dagami.";
-
-                return false;
-
-            }
-
             if (target == null || string.IsNullOrEmpty(target.ExePath) || !File.Exists(target.ExePath))
 
             {
@@ -4437,7 +4659,20 @@ namespace DevProxyApp
             {
 
                 bool antigravity = AntigravityIntegration.IsIde(target.ExePath);
-
+                var config = ConfigManager.Instance;
+                if(!string.IsNullOrEmpty(config.LastLoadError)){error=config.LastLoadError;return false;}
+                var launchRoute = !reuse && antigravity ? config.AntigravityLaunchRoute() : null;
+                var scopedRoute = reuse && antigravity && session.PrivateBridge!=null ? session.ModelRoute : launchRoute;
+                if(launchRoute==null&&(!reuse||session.PrivateBridge==null)) {
+                    string sharedUpstream=config.EffectiveProxy;
+                    if(_bridgePort<=0)RestartRescueBridge();
+                    if(_bridgePort<=0) {
+                        error=ManagedAccess.IsProfile(sharedUpstream)&&!ManagedAccess.HasActiveDevice()
+                            ?"Откройте Dagami и привяжите устройство через Telegram в разделе «Подключение»."
+                            :"Не удалось запустить прокси. Проверьте подключение в Dagami.";
+                        return false;
+                    }
+                }
                 bool gemini = AppProxyPolicy.IsGemini(target);
 
                 string executable = AppProxyPolicy.Executable(target);
@@ -4488,10 +4723,20 @@ namespace DevProxyApp
 
                 string localProxy = "http://127.0.0.1:" + _bridgePort;
                 if(reuse&&session.PrivateBridge!=null)localProxy="http://127.0.0.1:"+session.PrivateBridge.BoundPort;
+                else if(launchRoute!=null) {
+                    pendingBridge=AutomaticAiRoute.StartAntigravityBridge(launchRoute);
+                    if(pendingBridge==null) {
+                        error="Не удалось запустить сохранённый маршрут Antigravity. Повторите автоподбор для Antigravity.";
+                        return false;
+                    }
+                    localProxy="http://127.0.0.1:"+pendingBridge.BoundPort;
+                    Logger.Log("[Antigravity] Используется отдельный маршрут, сохранённый автоподбором.");
+                }
                 else if(gemini) {
                     var route=ConfigManager.Instance;
-                    pendingBridge=AppProxyPolicy.CreateGeminiBridge(target,route.UseProxy,route.EffectiveProxy,
-                        route.UseDagamiDns?route.DnsHost:null);
+                    string upstream=route.EffectiveProxy,dns=route.UseDagamiDns?route.DnsHost:null;
+                    pendingBridge=AppProxyPolicy.CreateGeminiBridge(target,route.UseProxy,upstream,dns,
+                        route.UsesProfileDns(upstream,dns),route.HttpsReserveFor(upstream,route.PublicProxySelected));
                     if(pendingBridge!=null)localProxy="http://127.0.0.1:"+pendingBridge.BoundPort;
                 }
 
@@ -4543,7 +4788,7 @@ namespace DevProxyApp
 
                 psi.EnvironmentVariables["agy_proxy_url"] = localProxy;
 
-                psi.EnvironmentVariables["DEVPROXY_DNS_HOST"] = ConfigManager.Instance.DnsHost;
+                psi.EnvironmentVariables["DEVPROXY_DNS_HOST"] = scopedRoute==null?config.DnsHost:scopedRoute.Dns??"";
 
                 if(!NativeCliApps.IsConsoleTarget(target))ApplicationSupport.ConfigureLaunch(target,psi,localProxy);
 
@@ -4553,7 +4798,7 @@ namespace DevProxyApp
 
                 ApplicationSupport.ResolveSettings(target);
 
-                if(!string.IsNullOrEmpty(target.ConfigPath) && File.Exists(target.ConfigPath+".devproxy.bak")) {
+                if(scopedRoute==null&&!string.IsNullOrEmpty(target.ConfigPath) && File.Exists(target.ConfigPath+".devproxy.bak")) {
                     string settingsMessage;
                     if(!ProxyEngine.ApplyProxyToTarget(target,localProxy,out settingsMessage)) {
                         Logger.Log("[!] Предупреждение: не удалось обновить " + target.ConfigPath + ": " + settingsMessage + ". Запуск продолжается с параметрами командной строки.");
@@ -4592,15 +4837,15 @@ namespace DevProxyApp
 
                 bool usesPackageAlias=ApplicationDiscovery.UseCodexDesktopAlias(psi,target);
                 Logger.Log("[Launch] " + target.Id + " · " + (usesPackageAlias ? "MSIX app execution alias" : "direct executable"));
-                if (!reuse && pendingBridge == null)
+                if (!reuse && (pendingBridge == null || launchRoute != null))
                 {
                     session.ModelLog = AntigravityModelLog.ForExecutable(target.ExePath);
                     if (session.ModelLog != null)
                     {
-                        session.ModelBridge = _rescueBridge;
-                        session.ModelRoute = _rescueAiRoute;
+                        session.ModelBridge = pendingBridge ?? _rescueBridge;
+                        session.ModelRoute = launchRoute ?? _rescueAiRoute;
                         session.ModelPreparationStatus = modelPreparation;
-                        session.LastScannedModelTunnels = _rescueBridge.AntigravityApiConnections;
+                        session.LastScannedModelTunnels = session.ModelBridge.AntigravityApiConnections;
                     }
                 }
                 Process launched = Process.Start(psi);

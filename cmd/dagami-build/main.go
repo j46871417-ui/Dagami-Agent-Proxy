@@ -350,6 +350,12 @@ func buildPortable(tmp, out, osName, arch string, routing bool, winForms string,
 					return e
 				}
 			}
+			// Older Windows updaters require the native console under its former name.
+			const legacyConsole = "dagami-proxy.exe"
+			if e := zipFile(z, filepath.Join(filepath.Dir(path), consoleExe), legacyConsole, 0755); e != nil {
+				return e
+			}
+			hashes[legacyConsole] = hashes[consoleExe]
 			if e := addHash(hashes, path); e != nil {
 				return e
 			}
@@ -418,7 +424,7 @@ func zipMacApp(z *zip.Writer, path, name, binary, identifier string) error {
 <key>CFBundleVersion</key><string>%s</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
-`, identifier, binary, name, name, buildinfo.Version, buildinfo.Version)
+`, identifier, binary, name, name, buildinfo.NumericVersion, buildinfo.NumericVersion)
 	return zipText(z, base+"Info.plist", plist)
 }
 

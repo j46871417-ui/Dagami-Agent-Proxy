@@ -3,12 +3,84 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using DevProxyApp;
 
 class UpdateRouteChecks {
  static int checks;
  static void Assert(bool value,string message){checks++;if(!value)throw new Exception(message);}
+ static void CheckWindowsProxyVerification(Type chooser) {
+  var flags=BindingFlags.Static|BindingFlags.NonPublic;
+  var check=chooser.GetMethod("VerifySystem",flags);
+  Func<int,Func<IWebProxy>,int,Task<string>> verify=(port,proxy,budget)=>
+   (Task<string>)check.Invoke(null,new object[]{"Codex",port,proxy,budget,CancellationToken.None});
+  string direct=verify(53200,()=>new WebProxy(),3000).GetAwaiter().GetResult();
+  Assert(direct.Contains("PAC")&&direct.Contains("прямой маршрут"),"A direct PAC decision was falsely confirmed as using the local bridge");
+  string wrongProxy=verify(53200,()=>new WebProxy("http://127.0.0.1:53201"),3000).GetAwaiter().GetResult();
+  Assert(wrongProxy.Contains("другой прокси"),"A PAC decision for a different proxy was falsely confirmed");
+
+  var listener=new System.Net.Sockets.TcpListener(IPAddress.Loopback,0);
+  listener.Start();
+  try {
+   int port=((IPEndPoint)listener.LocalEndpoint).Port;
+   var pending=listener.BeginAcceptTcpClient(null,null);
+   var verification=verify(port,()=>new WebProxy("http://127.0.0.1:"+port),3500);
+   using(var accepted=pending.AsyncWaitHandle) {
+    Assert(accepted.WaitOne(2500),"Proxy verification read settings without sending traffic to the selected bridge");
+    using(var socket=listener.EndAcceptTcpClient(pending)) {
+     socket.ReceiveTimeout=1500;
+     var reader=new StreamReader(socket.GetStream());
+     Assert(reader.ReadLine()=="CONNECT api.openai.com:443 HTTP/1.1","Verification did not send HTTPS via CONNECT through the selected bridge");
+     string failure=verification.GetAwaiter().GetResult();
+     Assert(failure.Contains("лимит"),"A stalled request was accepted or ignored the system-check deadline");
+    }
+   }
+  } finally {listener.Stop();}
+
+  using(var started=new System.Threading.ManualResetEventSlim())
+  using(var release=new System.Threading.ManualResetEventSlim())
+  using(var finished=new System.Threading.ManualResetEventSlim()) {
+   var slow=verify(53200,()=>{
+    started.Set();
+    try {release.Wait(3000);return new WebProxy();}
+    finally {finished.Set();}
+   },750);
+   try {
+    Assert(started.Wait(2000),"The PAC timeout fixture never reached the resolver");
+    Assert(slow.Wait(2100)&&slow.Result.Contains("лимит"),"A stalled PAC resolver blocked the route transaction");
+   } finally {
+    release.Set();
+    finished.Wait(2000);
+   }
+  }
+
+  using(var cancellation=new CancellationTokenSource())
+  using(var started=new ManualResetEventSlim())
+  using(var release=new ManualResetEventSlim())
+  using(var finished=new ManualResetEventSlim()) {
+   Func<IWebProxy> slowProxy=()=>{
+    started.Set();
+    try {release.Wait(5000);return new WebProxy();}
+    finally {finished.Set();}
+   };
+   var slow=(Task<string>)check.Invoke(null,new object[]{"Codex",53200,slowProxy,10000,cancellation.Token});
+   try {
+    Assert(started.Wait(2000),"The PAC cancellation fixture never reached the resolver");
+    cancellation.Cancel();
+    Assert(Task.WhenAny(slow,Task.Delay(2000)).GetAwaiter().GetResult()==slow&&slow.IsCanceled,
+     "The search deadline did not interrupt Windows verification");
+   } finally {
+    release.Set();
+    finished.Wait(2000);
+   }
+  }
+
+  var describe=chooser.GetMethod("SystemProbeError",flags);
+  foreach(var pair in new[]{Tuple.Create(WebExceptionStatus.NameResolutionFailure,"DNS"),
+    Tuple.Create(WebExceptionStatus.ConnectFailure,"TCP"),Tuple.Create(WebExceptionStatus.TrustFailure,"TLS")})
+   Assert(((string)describe.Invoke(null,new object[]{pair.Item1})).StartsWith(pair.Item2),"Verification lost the network failure stage");
+ }
  static void Main(){try{
   var assembly=typeof(ManagedAccess).Assembly;
   var owned=assembly.GetType("DevProxyApp.WindowsSelectiveProxy").GetMethod("IsOwned",BindingFlags.Static|BindingFlags.NonPublic);
@@ -29,26 +101,40 @@ class UpdateRouteChecks {
   try{run(()=>Task.FromResult("HTTP 503"),persist);}catch(IOException){rejected=true;}
   Assert(rejected&&string.Join(",",steps)=="dns,proxy,restore-proxy,restore-dns","Failed route did not restore DNS and proxy");
   steps.Clear();rejected=false;
+  try{run(()=>{throw new OperationCanceledException();},persist);}catch(OperationCanceledException){rejected=true;}
+  Assert(rejected&&string.Join(",",steps)=="dns,proxy,restore-proxy,restore-dns",
+   "A deadline during system verification committed the new route or skipped rollback");
+  steps.Clear();rejected=false;
   try{run(()=>Task.FromResult<string>(null),()=>{throw new IOException("disk locked");});}catch(IOException){rejected=true;}
   Assert(rejected&&steps.Contains("restore-dns")&&!steps.Contains("save"),"Save failure left system settings behind");
   steps.Clear();rejected=false;
   try{((Task)coordinator.Invoke(null,new object[]{dns,proxy,new Func<Task<string>>(()=>Task.FromResult("failure")),restoreDns,new Action(()=>{throw new IOException("restore blocked");}),persist})).GetAwaiter().GetResult();}
   catch(IOException error){rejected=error.GetType().Name=="AutomaticRouteRollbackException";}
   Assert(rejected&&steps.Contains("restore-dns"),"Proxy rollback failure skipped DNS rollback or was hidden");
+  steps.Clear();
+  var uncertain=(IOException)Activator.CreateInstance(assembly.GetType("DevProxyApp.SystemDnsOperationUnconfirmedException"),
+   BindingFlags.Instance|BindingFlags.NonPublic,null,new object[]{"DNS helper still running",null},null);
+  Func<Task<bool>> pendingDns=()=>{steps.Add("dns-pending");throw uncertain;};
+  rejected=false;
+  try{((Task)coordinator.Invoke(null,new object[]{pendingDns,proxy,new Func<Task<string>>(()=>null),restoreDns,restoreProxy,persist})).GetAwaiter().GetResult();}
+  catch(IOException error){rejected=error.GetType().Name=="AutomaticRouteRollbackException"&&error.InnerException==uncertain;}
+  Assert(rejected&&string.Join(",",steps)=="dns-pending","Unconfirmed DNS helper permitted the next route or a concurrent restore");
 
   Assert(ManagedAccess.IsProfile(ManagedAccess.PaidProfile)&&ManagedAccess.IsPaidProfile(ManagedAccess.PaidProfile),"Paid pool not a keyed managed route");
   var config=new ConfigManager{UseProxy=true,LastProxy=ManagedAccess.PaidProfile};
   Assert(config.EffectiveProxy==ManagedAccess.PaidProfile&&config.SelectedProxyMode=="paid","Paid mode collapsed to the ordinary keyed route");
   var chooser=assembly.GetType("DevProxyApp.AutomaticAiRoute");
-  var candidates=(System.Collections.IList)chooser.GetMethod("Candidates",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{"Codex",null,false,null,null,true});
+  CheckWindowsProxyVerification(chooser);
+  var candidates=(System.Collections.IList)chooser.GetMethod("Candidates",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{"Codex",null,false,null,null,true,null});
   Assert(candidates.Count>0,"DNS options were unavailable without a key");
   var proxyField=assembly.GetType("DevProxyApp.AiRoute").GetField("Proxy",BindingFlags.Instance|BindingFlags.NonPublic);
   foreach(object candidate in candidates)
    Assert(!ManagedAccess.IsProfile((string)proxyField.GetValue(candidate)),"Keyed private pool was offered without consent");
   var available=typeof(MainForm).GetMethod("HasConfiguredConnection",BindingFlags.Static|BindingFlags.NonPublic);
   Assert((bool)available.Invoke(null,new object[]{null,false,false}),"System route is locked behind proxy or DNS setup");
-  foreach(string oldVersion in new[]{"v0.8.2-beta","v0.8.1-beta","v0.8.0-beta","v0.7.4-beta","v0.7.0-beta"})
-   Assert(UpdateVersion.Parse(assembly.GetName().Version.ToString(3)).CompareTo(UpdateVersion.Parse(oldVersion))>0,"Previous release cannot recognise the new version");
+  var packagedVersion=UpdateVersion.Parse(System.Diagnostics.FileVersionInfo.GetVersionInfo(assembly.Location).ProductVersion);
+  foreach(string oldVersion in new[]{"v0.8.2","v0.8.2-beta","v0.8.1-beta","v0.8.0-beta","v0.7.4-beta","v0.7.0-beta"})
+   Assert(packagedVersion.CompareTo(UpdateVersion.Parse(oldVersion))>0,"Previous release cannot recognise the new version");
   var device=(ManagedAccess)Activator.CreateInstance(typeof(ManagedAccess),BindingFlags.Instance|BindingFlags.NonPublic,null,new object[]{new Uri(ManagedAccess.Bootstrap),Convert.FromBase64String(ManagedAccess.CreateKey())},null);
   typeof(ManagedAccess).GetProperty("PaidPool").GetSetMethod(true).Invoke(device,new object[]{true});
   string request=device.ConnectRequest("api.openai.com:443");

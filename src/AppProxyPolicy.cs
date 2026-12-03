@@ -6,9 +6,16 @@ using System.Collections.Generic;
 namespace DevProxyApp {
     public static class AppProxyPolicy {
         public static LocalProxyBridge CreateGeminiBridge(AppTarget target,bool useProxy,string upstream,string dns=null) {
+            return CreateGeminiBridge(target,useProxy,upstream,dns,false,null);
+        }
+        internal static LocalProxyBridge CreateGeminiBridge(AppTarget target,bool useProxy,string upstream,string dns,bool profileDns,string reserve) {
             if(!IsGemini(target)||!useProxy||ApplicationRuntime.IsDirectProxyValue(upstream))return null;
             var bridge=new LocalProxyBridge();
-            if(!bridge.Start(0,upstream,dns)){bridge.Dispose();throw new IOException("Не удалось открыть отдельный мост Gemini через внешний прокси.");}
+            if(!bridge.StartProfile(0,upstream,dns,profileDns)) {
+                bridge.Dispose();
+                throw new IOException("Не удалось открыть отдельный мост Gemini через внешний прокси.");
+            }
+            bridge.ConfigureHttpsReserve(reserve);
             return bridge;
         }
         public static string ManagedChromiumArguments(string existing, string proxy) {

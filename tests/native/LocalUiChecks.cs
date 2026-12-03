@@ -83,7 +83,8 @@ class LocalUiChecks {
     form.StartPosition = FormStartPosition.Manual; form.Location = new Point(-30000, -30000); form.Opacity = 1; form.Show(); Application.DoEvents();
     var menu = (ContextMenuStrip)Get(form, "_appActions");
     var list = (ListView)Get(form, "_targetList");
-    Assert(list.ContextMenuStrip==menu&&menu.Items.Count==2&&menu.Items[0].Text=="Остановить"&&menu.Items[1].Text=="Удалить из списка",
+    Assert(list.ContextMenuStrip==menu&&menu.Items.Count==3&&menu.Items[0].Text=="Остановить"&&
+     menu.Items[1].Text=="Сбросить маршрут Antigravity"&&!menu.Items[1].Available&&menu.Items[2].Text=="Удалить из списка",
      "Row menu contains duplicated patch actions or lost a unique action");
     var actionRow=form.Controls.Find("AppActionRow",true)[0];
     var repair=(Button)Get(form,"_checkAppAction");
@@ -176,7 +177,27 @@ class LocalUiChecks {
     Assert(pages[1].Controls.Find("AutomaticAiRouteButton",true).Length==0,"Automatic setup is duplicated in Connection");
     var autoService=(ComboBox)pages[0].Controls.Find("AutomaticAiService",true)[0];
     var autoPublic=(CheckBox)pages[0].Controls.Find("AutomaticAiAllowPublic",true)[0];
-    Assert(autoService.Visible&&autoService.Items.Count==5&&autoPublic.Visible&&autoPublic.Checked,"Home automatic setup options are missing");
+    var duration=(ComboBox)pages[0].Controls.Find("AutomaticAiSearchDuration",true)[0];
+    Assert(duration.Visible&&duration.SelectedIndex==0&&duration.Items.Count==2&&
+     (string)duration.Items[0]=="60 с"&&(string)duration.Items[1]=="120 с","The search budget chooser is missing or has the wrong default");
+    Assert(autoService.Visible&&autoService.Items.Count==5&&autoPublic.Visible&&!autoPublic.Checked,"Automatic setup options are missing or public fallback is enabled by default");
+    var cancelField=typeof(MainForm).GetField("_autoAiSearchCancellation",Private);
+    var busyField=typeof(MainForm).GetField("_nativeBusy",Private);
+    using(var cancellation=new System.Threading.CancellationTokenSource()){
+     cancelField.SetValue(form,cancellation);
+     busyField.SetValue(form,true);
+     auto[0].Text="Отменить подбор";
+     try {
+      ((Button)auto[0]).PerformClick();
+      Assert(cancellation.IsCancellationRequested&&!auto[0].Enabled&&
+       ((LinkLabel)pages[0].Controls.Find("AutomaticAiStatus",true)[0]).Text.Contains("Отменяем"),
+       "Busy UI discarded the click on the active cancellation button");
+     } finally {
+      cancelField.SetValue(form,null);
+      busyField.SetValue(form,false);
+      auto[0].Enabled=true;auto[0].Text="Подобрать подключение";
+     }
+    }
     var logo=(PictureBox)pages[0].Controls.Find("DagamiHomeMark",true)[0];
     Assert(logo.Visible&&logo.Width>=56&&logo.Image!=null,"The Dagami D mark is missing from the home preview");
     Call(form,"AutomaticAiFeedback","Gemini · Подключение активно · Подробности","Настройки сохранены.");

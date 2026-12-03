@@ -171,7 +171,9 @@ namespace DevProxyApp {
    return null;
   }
 
-  public static DnsEndpoint[] ForServer(string server){
+  public static DnsEndpoint[] ForServer(string server){return ForServer(server,CancellationToken.None);}
+  internal static DnsEndpoint[] ForServer(string server,CancellationToken token){
+   token.ThrowIfCancellationRequested();
    string value=(server??"").Trim().TrimEnd('.');
    var shared=DnsCatalogue.ForUrl(value);
    if(shared!=null)return shared;
@@ -196,18 +198,19 @@ namespace DevProxyApp {
      foreach(var ep in all)if(ep.Provider==backupId&&!result.Exists(x=>x.Address==ep.Address))result.Add(ep);
     return result.ToArray();
    }
-   return ParseCustomSpec(value);
+   return ParseCustomSpec(value,token);
   }
 
-  public static DnsEndpoint[] ExtendedPool(string server){
-   var primary=ForServer(server);
+  public static DnsEndpoint[] ExtendedPool(string server){return ExtendedPool(server,CancellationToken.None);}
+  internal static DnsEndpoint[] ExtendedPool(string server,CancellationToken token){
+   var primary=ForServer(server,token);
    if(primary==null)return null;
    // Additional providers are available by explicit selection, never silently
    // substituted for the selected Dagami -> MagicDNS chain.
    return OrderByProbeHealth(new List<DnsEndpoint>(primary));
   }
-  internal static string PrimaryProvider(string server){
-   var pool=ForServer(server);
+  internal static string PrimaryProvider(string server,CancellationToken token=default(CancellationToken)){
+   var pool=ForServer(server,token);
    return pool==null||pool.Length==0?"custom":pool[0].Provider;
   }
   internal static string ProviderName(string provider) {
@@ -345,10 +348,11 @@ namespace DevProxyApp {
    return summary;
   }
 
-  public static bool IsValidSpec(string spec){
+  public static bool IsValidSpec(string spec){return IsValidSpec(spec,CancellationToken.None);}
+  internal static bool IsValidSpec(string spec,CancellationToken token){
    string value=(spec??"").Trim().TrimEnd('.');
    if(string.IsNullOrEmpty(value))return false;
-   if(ForServer(value)!=null)return true;
+   if(ForServer(value,token)!=null)return true;
    IPAddress ip;
    if(IPAddress.TryParse(value,out ip))return true;
    return Uri.CheckHostName(value)!=UriHostNameType.Unknown;
@@ -359,7 +363,8 @@ namespace DevProxyApp {
   static readonly Dictionary<string, CachedIps> bootstrapCache = new Dictionary<string, CachedIps>(StringComparer.OrdinalIgnoreCase);
   static readonly object cacheLock = new object();
 
-  public static DnsEndpoint[] ParseCustomSpec(string spec){
+  public static DnsEndpoint[] ParseCustomSpec(string spec){return ParseCustomSpec(spec,CancellationToken.None);}
+  internal static DnsEndpoint[] ParseCustomSpec(string spec,CancellationToken token){
    if(string.IsNullOrWhiteSpace(spec))return null;
    string key = spec.Trim();
    lock(cacheLock){
@@ -368,7 +373,7 @@ namespace DevProxyApp {
      return cached.Endpoints;
     }
    }
-   var parsed = ParseCustomSpecInternal(key);
+   var parsed = ParseCustomSpecInternal(key,token);
    if(parsed != null){
     lock(cacheLock){
      customSpecCache[key] = new CachedEndpoints{ Endpoints = parsed, ExpiresUtc = DateTime.UtcNow.AddMinutes(15) };
@@ -377,7 +382,7 @@ namespace DevProxyApp {
    return parsed;
   }
 
-  static DnsEndpoint[] ParseCustomSpecInternal(string raw){
+  static DnsEndpoint[] ParseCustomSpecInternal(string raw,CancellationToken token){
    string bootstrapPart=null;
    int hash=raw.IndexOf('#');
    if(hash>0){bootstrapPart=raw.Substring(hash+1).Trim();raw=raw.Substring(0,hash).Trim();}
@@ -391,7 +396,7 @@ namespace DevProxyApp {
     Uri uri;if(!Uri.TryCreate(raw,UriKind.Absolute,out uri)||string.IsNullOrEmpty(uri.Host))return null;
     string path=string.IsNullOrEmpty(uri.PathAndQuery)||uri.PathAndQuery=="/"?"/dns-query":uri.PathAndQuery;
     int port=uri.Port>0?uri.Port:443;
-    if(bootstrapIps.Count==0)bootstrapIps.AddRange(ResolveBootstrapIps(uri.Host));
+    if(bootstrapIps.Count==0)bootstrapIps.AddRange(ResolveBootstrapIps(uri.Host,token));
     if(bootstrapIps.Count==0)return null;
     var list=new List<DnsEndpoint>();
     foreach(string ip in bootstrapIps)list.Add(new DnsEndpoint("custom-doh",ip,uri.Host,path,"HTTPS",port));
@@ -400,7 +405,7 @@ namespace DevProxyApp {
    if(raw.StartsWith("tls://",StringComparison.OrdinalIgnoreCase)){
     Uri uri;if(!Uri.TryCreate(raw,UriKind.Absolute,out uri)||string.IsNullOrEmpty(uri.Host))return null;
     int port=uri.Port>0?uri.Port:853;
-    if(bootstrapIps.Count==0)bootstrapIps.AddRange(ResolveBootstrapIps(uri.Host));
+    if(bootstrapIps.Count==0)bootstrapIps.AddRange(ResolveBootstrapIps(uri.Host,token));
     if(bootstrapIps.Count==0)return null;
     var list=new List<DnsEndpoint>();
     foreach(string ip in bootstrapIps)list.Add(new DnsEndpoint("custom-dot",ip,uri.Host,"","TLS",port));
@@ -410,7 +415,7 @@ namespace DevProxyApp {
     string proto=raw.Substring(0,3).ToUpperInvariant();
     Uri uri;if(!Uri.TryCreate(raw,UriKind.Absolute,out uri)||string.IsNullOrEmpty(uri.Host))return null;
     int port=uri.Port>0?uri.Port:53;
-    if(bootstrapIps.Count==0)bootstrapIps.AddRange(ResolveBootstrapIps(uri.Host));
+    if(bootstrapIps.Count==0)bootstrapIps.AddRange(ResolveBootstrapIps(uri.Host,token));
     if(bootstrapIps.Count==0)return null;
     var list=new List<DnsEndpoint>();
     foreach(string ip in bootstrapIps)list.Add(new DnsEndpoint("custom-"+proto.ToLowerInvariant(),ip,uri.Host,"",proto,port));
@@ -427,7 +432,7 @@ namespace DevProxyApp {
    }
    return null;
   }
-  static string[] ResolveBootstrapIps(string host){
+  static string[] ResolveBootstrapIps(string host,CancellationToken token=default(CancellationToken)){
    if(string.IsNullOrWhiteSpace(host))return new string[0];
    string key = host.Trim();
    lock(cacheLock){
@@ -448,13 +453,28 @@ namespace DevProxyApp {
    if(lower=="dns.geohide.ru"||lower=="geohide.ru")return new[]{"159.194.200.33","193.233.112.67","193.233.112.68","193.233.112.88","37.230.192.51"};
    if(lower=="dns.malw.link"||lower=="malw.link")return new[]{"164.5.224.81","179.254.166.171"};
    if(lower=="xbox-dns.ru"||lower=="dns.xbox-dns.ru")return new[]{"111.88.96.56","111.88.96.57"};
-   try{
-    foreach(var ep in AllBuiltInEndpoints()){
-     try{int ttl;byte[] q=DnsHttpsTransport.Question(host);var ip=ScopedDnsResolver.ParseAnswer(DnsHttpsTransport.Exchange(ep,q,2000),new byte[]{0,0},host,out ttl);if(!list.Contains(ip.ToString()))list.Add(ip.ToString());if(list.Count>=2)break;}catch{}
+   int attempts=0;
+   foreach(var endpoint in AllBuiltInEndpoints()){
+    token.ThrowIfCancellationRequested();
+    if(token.CanBeCanceled&&attempts++>=3)break;
+    try {
+     int ttl;
+     byte[] query=DnsHttpsTransport.Question(host);
+     int timeout=token.CanBeCanceled?800:2000;
+     var ip=ScopedDnsResolver.ParseAnswer(DnsHttpsTransport.Exchange(endpoint,query,timeout),new byte[]{0,0},host,out ttl);
+     if(!list.Contains(ip.ToString()))list.Add(ip.ToString());
+     if(list.Count>=2)break;
+    } catch(Exception error) {
+     if(!(error is IOException)&&!(error is ArgumentException)&&!(error is InvalidDataException)&&!(error is SocketException)&&
+        !(error is TimeoutException)&&!(error is ObjectDisposedException)&&!(error is System.Security.Authentication.AuthenticationException))throw;
     }
-   }catch{}
+   }
+   token.ThrowIfCancellationRequested();
    if(list.Count==0){
-    try{foreach(var ip in Dns.GetHostAddresses(host))if(ip.AddressFamily==AddressFamily.InterNetwork&&!list.Contains(ip.ToString()))list.Add(ip.ToString());}catch{}
+    try {
+     foreach(var ip in LookupBootstrapAddresses(host,token))
+      if(ip.AddressFamily==AddressFamily.InterNetwork&&!list.Contains(ip.ToString()))list.Add(ip.ToString());
+    } catch(SocketException) {} catch(ArgumentException) {}
    }
    string[] ips = list.ToArray();
    if(ips.Length > 0){
@@ -463,6 +483,15 @@ namespace DevProxyApp {
     }
    }
    return ips;
+  }
+  static IPAddress[] LookupBootstrapAddresses(string host,CancellationToken token) {
+   if(!token.CanBeCanceled)return Dns.GetHostAddresses(host);
+   var pending=Dns.BeginGetHostAddresses(host,null,null);
+   using(var completed=pending.AsyncWaitHandle) {
+    int signaled=WaitHandle.WaitAny(new[]{completed,token.WaitHandle},1500);
+    token.ThrowIfCancellationRequested();
+    return signaled==0?Dns.EndGetHostAddresses(pending):new IPAddress[0];
+   }
   }
   public static DnsEndpoint[] ParseCustomProfile(byte[] content){
    if(content==null||content.Length>131072)throw new InvalidDataException("DNS profile too large.");
@@ -495,8 +524,9 @@ namespace DevProxyApp {
    if(result.Count==0)throw new InvalidDataException("В профиле .mobileconfig не найдено подходящих DoH/DoT серверов.");
    return result.ToArray();
   }
-  public static string[] Addresses(string server){
-   var pool=ForServer(server);
+  public static string[] Addresses(string server){return Addresses(server,CancellationToken.None);}
+  internal static string[] Addresses(string server,CancellationToken token){
+   var pool=ForServer(server,token);
    if(pool==null)return new[]{(server??"").Trim().TrimEnd('.')};
    var list=new List<string>();
    foreach(var ep in pool){
