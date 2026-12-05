@@ -1,14 +1,14 @@
 # Dagami Agent Proxy
 
-[Русский](https://github.com/j46871417-ui/Dagami-Agent-Proxy/blob/v0.8.4/README.md)
+[Русский](https://github.com/j46871417-ui/Dagami-Agent-Proxy/blob/v0.8.4-beta/README.md)
 
 Dagami Agent Proxy 是一款免费、开源的 IDE 和命令行工具代理启动器。使用海外 AI 开发工具时，如果遇到网络访问限制，Dagami 可以检测可用的连接线路，并单独配置通过 Dagami 启动的应用。首次试用建议从 Windows 上的 Antigravity 开始。
 
-## 下载 0.8.4
+## 下载 0.8.4 beta
 
-- **Windows 10 / 11**（.NET Framework 4.8）— [图形界面 ZIP](https://github.com/j46871417-ui/Dagami-Agent-Proxy/releases/download/v0.8.4/Dagami-Agent-Proxy-v0.8.4-windows.zip)
-- **Linux 和 macOS** — [全部发行包](https://github.com/j46871417-ui/Dagami-Agent-Proxy/releases/tag/v0.8.4)。Linux 提供 x86-64 和 ARM64 版本，图形界面需要 GTK 3。macOS 提供 Intel 和 Apple Silicon 版本。
-- **校验下载文件** — [SHA-256 校验值](https://github.com/j46871417-ui/Dagami-Agent-Proxy/releases/download/v0.8.4/SHA256SUMS.txt)
+- **Windows 10 / 11**（.NET Framework 4.8）— [图形界面 ZIP](https://github.com/j46871417-ui/Dagami-Agent-Proxy/releases/download/v0.8.4-beta/Dagami-Agent-Proxy-v0.8.4-beta-windows.zip)
+- **Linux 和 macOS** — [全部发行包](https://github.com/j46871417-ui/Dagami-Agent-Proxy/releases/tag/v0.8.4-beta)。Linux 提供 x86-64 和 ARM64 版本，图形界面需要 GTK 3。macOS 提供 Intel 和 Apple Silicon 版本。
+- **校验下载文件** — [SHA-256 校验值](https://github.com/j46871417-ui/Dagami-Agent-Proxy/releases/download/v0.8.4-beta/SHA256SUMS.txt)
 
 ## Windows 快速开始
 

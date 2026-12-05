@@ -1,4 +1,4 @@
-# Dagami 0.8.4 · Antigravity Windows 试用
+# Dagami 0.8.4 beta · Antigravity Windows 试用
 
 [返回中文说明](../README.zh-CN.md)
 
@@ -14,7 +14,7 @@
 ## 反馈模板
 
 ```text
-Dagami 版本：0.8.4
+Dagami 版本：0.8.4 beta
 Windows 版本：
 原连接结果：收到回复 / 未收到回复 / 未测
 选线结果：已保存 / 超时 / 已取消 / 其他

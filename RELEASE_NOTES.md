@@ -1,4 +1,4 @@
-# Dagami Agent Proxy 0.8.4
+# Dagami Agent Proxy 0.8.4 beta
 
 - Windows поддерживает профили Happ, v2rayN, Hiddify, Mihomo / Clash, sing-box и Xray / V2Ray.
 - Автоподбор отдаёт приоритет выбранному внешнему профилю и проверяет его со своим DNS.
