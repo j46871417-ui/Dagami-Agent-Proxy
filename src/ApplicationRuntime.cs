@@ -25,8 +25,12 @@ namespace DevProxyApp
             new ExternalClientPreset("vpn","Системный VPN / TUN","direct"),
             new ExternalClientPreset("http","Локальный HTTP-прокси","http://127.0.0.1:8080"),
             new ExternalClientPreset("socks","Локальный SOCKS5-прокси","socks5://127.0.0.1:1080"),
-            new ExternalClientPreset("v2rayn","v2rayN / Xray","http://127.0.0.1:10809"),
-            new ExternalClientPreset("clash","Clash / sing-box","http://127.0.0.1:7890"),
+            new ExternalClientPreset("happ","Happ","socks5://127.0.0.1:10808"),
+            new ExternalClientPreset("v2rayn","v2rayN (mixed / SOCKS5)","socks5://127.0.0.1:10808"),
+            new ExternalClientPreset("hiddify","Hiddify (mixed)","socks5://127.0.0.1:12334"),
+            new ExternalClientPreset("clash","Mihomo / Clash Verge Rev","http://127.0.0.1:7890"),
+            new ExternalClientPreset("singbox","sing-box (локальный вход)",""),
+            new ExternalClientPreset("xray","Xray / V2Ray (локальный вход)",""),
             new ExternalClientPreset("nekobox","NekoBox / Nekoray","http://127.0.0.1:2080"),
             new ExternalClientPreset("shadowsocks","Shadowsocks (внешний клиент)","socks5://127.0.0.1:1080"),
             new ExternalClientPreset("hysteria","Hysteria 2 (внешний клиент)","socks5://127.0.0.1:1080")
@@ -37,6 +41,8 @@ namespace DevProxyApp
             if(!Array.Exists(ExternalClients,item=>item.Id==client))throw new ArgumentException("Выберите внешний клиент.");
             string proxy="direct";
             if(client!="vpn") {
+                if(string.IsNullOrWhiteSpace(address))
+                    throw new ArgumentException("Возьмите локальный HTTP- или SOCKS5-адрес из настроек внешнего клиента.");
                 proxy=NormalizeCustomProxy(address,bridgePort);
                 Uri uri; IPAddress ip;
                 if(!UpstreamProxyDiagnostics.TryParse(proxy,out uri)||

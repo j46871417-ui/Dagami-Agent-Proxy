@@ -69,6 +69,28 @@ class ProxyFailureChecks {
   var preferred=chooser.GetMethod("PreferredRoutes",flags);
   var routeType=assembly.GetType("DevProxyApp.AiRoute");
   var proxy=routeType.GetField("Proxy",BindingFlags.Instance|BindingFlags.NonPublic);
+  var dnsField=routeType.GetField("Dns",BindingFlags.Instance|BindingFlags.NonPublic);
+  var local=chooser.GetMethod("LocalCandidates",flags);
+  var localRoutes=((IEnumerable)local.Invoke(null,new object[]{"socks5://127.0.0.1:1080","https://backup.fixture.invalid:443"})).Cast<object>().ToArray();
+  Assert(localRoutes.Select(item=>(string)proxy.GetValue(item)).SequenceEqual(new[]{
+   "socks5://127.0.0.1:1080","https://backup.fixture.invalid:443","direct"})&&
+   localRoutes.All(item=>dnsField.GetValue(item)==null),"Local search included downloaded DNS or missed a configured route");
+  Assert(((IEnumerable)local.Invoke(null,new object[]{ManagedAccess.Profile,ManagedAccess.PaidProfile})).Cast<object>().Count()==1,
+   "Local search accepted a managed proxy");
+  var profileType=assembly.GetType("DevProxyApp.ExternalConnectionProfile");
+  var profile=Activator.CreateInstance(profileType,BindingFlags.Instance|BindingFlags.NonPublic,null,
+   new object[]{"http://127.0.0.1:8080","https://resolver.example.invalid/dns-query"},null);
+  var routes=(IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(routeType));
+  var old=Activator.CreateInstance(routeType,BindingFlags.Instance|BindingFlags.NonPublic,null,
+   new object[]{"Remembered","http://127.0.0.1:8080/",null,false},null);
+  routes.Add(old);
+  chooser.GetMethod("IncludeExternalProfile",flags).Invoke(null,new object[]{routes,profile});
+  Assert(routes.Count==1&&!ReferenceEquals(routes[0],old)&&
+   (bool)routeType.GetProperty("ProfileDns",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(routes[0],null),
+   "An older alias of the selected external proxy could bypass its DNS policy");
+  var ranked=(IEnumerable)chooser.GetMethod("PreferredRoutes",flags).Invoke(null,new object[]{old,null,null,null,profile,"custom"});
+  Assert((string)dnsField.GetValue(ranked.Cast<object>().First())=="https://resolver.example.invalid/dns-query",
+   "A remembered route was prioritized over the explicitly selected profile");
   var vpn=((IEnumerable)preferred.Invoke(null,new object[]{null,null,null,null,null,"custom"})).Cast<object>().ToArray();
   Assert(vpn.Length==1&&(string)proxy.GetValue(vpn[0])=="direct","The system/VPN route was left behind the public search");
   var paid=((IEnumerable)preferred.Invoke(null,new object[]{null,null,null,null,null,"paid"})).Cast<object>().ToArray();
@@ -699,12 +721,16 @@ class ProxyFailureChecks {
    ((string)check.GetField("Body",fields).GetValue(token)).Contains("code=devproxy-invalid-diagnostic"),"The token endpoint must receive a synthetic form POST");
   var tokenStatus=(Func<int,bool>)check.GetField("Accept",fields).GetValue(token);
   Assert(tokenStatus(400)&&tokenStatus(401)&&!tokenStatus(403)&&!tokenStatus(502),"Unexpected OAuth token responses passed preflight");
-  foreach(string host in new[]{"cloudcode-pa.googleapis.com","daily-cloudcode-pa.googleapis.com"}) {
-   var model=byHost[host];
+  foreach(var endpoint in new[]{
+   Tuple.Create("cloudcode-pa.googleapis.com","/v1internal:streamGenerateContent?alt=sse"),
+   Tuple.Create("daily-cloudcode-pa.googleapis.com","/v1internal:loadCodeAssist")
+  }) {
+   var model=byHost[endpoint.Item1];
    var modelStatus=(Func<int,bool>)check.GetField("Accept",fields).GetValue(model);
-   Assert((string)check.GetField("Path",fields).GetValue(model)=="/v1internal:streamGenerateContent?alt=sse"&&
+   Assert((string)check.GetField("Path",fields).GetValue(model)==endpoint.Item2&&
+    !(bool)check.GetField("Supplemental",fields).GetValue(model)&&
     (string)check.GetField("Body",fields).GetValue(model)=="{}"&&modelStatus(401)&&!modelStatus(400)&&!modelStatus(403)&&!modelStatus(502),
-    "Antigravity streaming preflight accepted a server error or omitted the synthetic model request");
+    "Antigravity preflight skipped a required API check or accepted an unexpected status");
   }
   object aiCode;
   Assert(byHost.TryGetValue("aicode.googleapis.com",out aiCode)&&(string)check.GetField("Path",fields).GetValue(aiCode)=="/",

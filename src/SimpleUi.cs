@@ -391,7 +391,8 @@ namespace DevProxyApp {
      address.UseSystemPasswordChar=address.Text.Contains("@");
      dns.Text=profile==null?"":profile.Dns??"";
      customDns.Checked=dns.Text.Length>0;
-     status.Text="";
+     status.Text=preset.Id=="vpn"?"Подключите VPN или TUN во внешнем клиенте.":
+      "Сверьте протокол и порт с настройками выбранного клиента.";
      refresh();
     };
     address.TextChanged+=(s,e)=>address.UseSystemPasswordChar=address.Text.Contains("@");
@@ -416,7 +417,8 @@ namespace DevProxyApp {
        result=failure==null?service+" · HTTPS доступен · "+elapsed.ElapsedMilliseconds+" мс":BugReports.Clean(failure);
       } else {
        bool open=await System.Threading.Tasks.Task.Run(()=>ApplicationRuntime.ExternalPortOpen(profile.Proxy));
-       result=open?"Порт открыт.":"Порт недоступен. Проверьте внешний клиент и его адрес.";
+       result=open?"Порт открыт. Нажмите «Проверить HTTPS», чтобы проверить сам прокси.":
+        "Порт недоступен. Запустите клиент и сверьте его локальный адрес.";
       }
       if(!dialog.IsDisposed)status.Text=result;
      } catch(OperationCanceledException) {
@@ -444,7 +446,7 @@ namespace DevProxyApp {
     client.SelectedIndex=Math.Max(index,0);
     if(dialog.ShowDialog(this)==DialogResult.OK) {
      SyncProxyModeSelection();
-     _connectionFeedback.Text="Профиль выбран. Нажмите «Включить прокси Windows», чтобы применить маршрут.";
+     _connectionFeedback.Text="Профиль выбран. Для Antigravity запустите автоподбор. Для системного подключения нажмите «Включить прокси Windows».";
     }
    }
   }
@@ -704,7 +706,6 @@ namespace DevProxyApp {
    var searchLifetime=CancellationTokenSource.CreateLinkedTokenSource(searchCancellation.Token,searchDeadline.Token);
    var token=searchLifetime.Token;
    if(background) {
-    _antigravityRecoveryPending=true;
     backgroundSession.ModelRecoveryAttempted=true;
     backgroundSession.ModelRecoveryPending=true;
     backgroundSession.ModelRecoveryProgress=null;
@@ -750,15 +751,15 @@ namespace DevProxyApp {
     if(IsDisposed||Disposing||_exitRequested)return;
     token.ThrowIfCancellationRequested();
     string reserve=cfg.AutomaticHttpsReserve;
-    var external=background?null:cfg.SelectedExternalProfile(explicitMode,cfg.SelectedProxyAddress);
+    var external=background?null:cfg.ExternalProfileForDraft();
     var candidates=AutomaticAiRoute.Candidates(service,current,hasKey,custom,dns,allowPublic,reserve);
-    AutomaticAiRoute.IncludeExternalProfile(candidates,external);
     if(!background)AutomaticAiRoute.IncludeSelectedManagedProfile(candidates,explicitMode,hasKey);
     if(!background&&appRoute!=null&&(!appRoute.PublicProxy||allowPublic)) {
      string appKey=appRoute.SearchKey;
      candidates.RemoveAll(route=>route.SearchKey==appKey);
      candidates.Add(appRoute);
     }
+    AutomaticAiRoute.IncludeExternalProfile(candidates,external);
     if(background) {
      var launchedRoute=backgroundSession.PrivateBridge==null?null:backgroundSession.ModelRoute;
      candidates=launchedRoute==null?
@@ -926,7 +927,6 @@ namespace DevProxyApp {
     searchDeadline.Dispose();
     searchCancellation.Dispose();
     if(background) {
-     _antigravityRecoveryPending=false;
      backgroundSession.ModelRecoveryPending=false;
      if(!IsDisposed&&!Disposing&&!_exitRequested)UpdateAppActionState();
     } else {

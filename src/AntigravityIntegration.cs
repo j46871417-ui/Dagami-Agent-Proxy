@@ -769,6 +769,7 @@ namespace DevProxyApp
     public static class AntigravityDiagnostics
     {
         internal const string ModelProbePath = "/v1internal:streamGenerateContent?alt=sse";
+        internal const string LoadCodeAssistPath = "/v1internal:loadCodeAssist";
         internal const string TokenProbeContentType = "application/x-www-form-urlencoded";
         internal const string TokenProbeBody = "grant_type=authorization_code&code=devproxy-invalid-diagnostic&client_id=devproxy-invalid-diagnostic&redirect_uri=http%3A%2F%2Flocalhost";
         private static string Header(Stream stream,out string detail,out string location)
@@ -806,7 +807,7 @@ namespace DevProxyApp
         public static string Probe(string host, int bridgePort)
         {
             if (!ScopedDnsResolver.IsScoped(host)) throw new ArgumentException("Неподдерживаемый диагностический хост.");
-            return ProbeRequest(host, "/v1internal:loadCodeAssist", "application/json", "{}", bridgePort, false);
+            return ProbeRequest(host, LoadCodeAssistPath, "application/json", "{}", bridgePort, false);
         }
 
         public static string ProbeToken(int bridgePort)

@@ -5,13 +5,13 @@ using System.Drawing;
 using System.Reflection;
 [assembly: AssemblyTitle("Dagami Agent Proxy")]
 [assembly: AssemblyProduct("Dagami Agent Proxy")]
-[assembly: AssemblyVersion("0.8.3.0")]
-[assembly: AssemblyFileVersion("0.8.3.0")]
-[assembly: AssemblyInformationalVersion("0.8.3-beta")]
+[assembly: AssemblyVersion("0.8.4.0")]
+[assembly: AssemblyFileVersion("0.8.4.0")]
+[assembly: AssemblyInformationalVersion("0.8.4")]
 namespace DevProxyApp {
     internal static class Brand {
         internal const string Name = "Dagami Agent Proxy";
-        internal const string Version = "0.8.3-beta";
+        internal const string Version = "0.8.4";
         internal const string ReleaseTag = "v" + Version;
 #if !DAGAMI_CLI
         internal static Image LoadImage() {

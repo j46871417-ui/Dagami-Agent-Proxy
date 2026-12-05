@@ -2160,6 +2160,10 @@ namespace DevProxyApp
             return profile!=null&&profile.Proxy==proxy?profile:null;
         }
 
+        internal ExternalConnectionProfile ExternalProfileForDraft() {
+            return SelectedExternalProfile(SelectedProxyMode,SelectedProxyAddress);
+        }
+
         internal void SaveExternalProfile(string id,string proxy,string dns,int bridgePort) {
             var profile=ApplicationRuntime.ExternalProfile(id,proxy,dns,bridgePort);
             ChangeConnection(cfg=>{

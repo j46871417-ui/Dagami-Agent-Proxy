@@ -628,7 +628,8 @@ namespace DevProxyApp
             _selectedAppHeading.AutoSize = false; _selectedAppHeading.Dock = DockStyle.Fill; _selectedAppHeading.Margin = Padding.Empty;
             actionRows.Controls.Add(_selectedAppHeading, 0, 0);
             var launch = new FlowLayoutPanel { Name = "AppActionRow", Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
-            _primaryAppAction = AddNativeButton(launch, "Запустить через Dagami", RunPrimaryNativeAction);
+            _primaryAppAction = AddNativeButton(launch, "Запустить через Dagami", RunPrimaryNativeAction,
+                () => _launchProbeCancellation != null);
             _primaryAppAction.Primary = true;
             _patchAppAction = AddNativeButton(launch, "Настроить запуск", PatchSelectedNativeTarget);
             _unpatchAppAction = AddNativeButton(launch, "Вернуть запуск", UnpatchSelectedNativeTarget);

@@ -90,6 +90,21 @@ class LocalUiChecks {
     var repair=(Button)Get(form,"_checkAppAction");
     var patch=(Button)Get(form,"_patchAppAction");
     var launch=(Button)Get(form,"_primaryAppAction");
+    var launchCancelField=typeof(MainForm).GetField("_launchProbeCancellation",Private);
+    var launchBusyField=typeof(MainForm).GetField("_nativeBusy",Private);
+    using(var launchCancel=new System.Threading.CancellationTokenSource()){
+     launchCancelField.SetValue(form,launchCancel);
+     launchBusyField.SetValue(form,true);
+     launch.Enabled=true;
+     try {
+      launch.PerformClick();
+      Assert(launchCancel.IsCancellationRequested&&!launch.Enabled,"Launch probe cannot be cancelled while the UI is busy");
+     } finally {
+      launchCancelField.SetValue(form,null);
+      launchBusyField.SetValue(form,false);
+      Call(form,"UpdateAppActionState");
+     }
+    }
     var unpatch=(Button)Get(form,"_unpatchAppAction");
     Assert(actionRow.Controls.Count==4&&actionRow.Controls[0]==launch&&patch.Text=="Настроить запуск"&&launch.Text=="Запустить через Dagami"&&unpatch.Text=="Вернуть запуск"&&repair.Text=="Проверить и восстановить","Application actions are not flat");
     Call(form,"RenderNativeTargets",new List<AppTarget>(),new HashSet<string>(),new Dictionary<string,Bitmap>());

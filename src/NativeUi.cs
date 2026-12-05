@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace DevProxyApp
@@ -24,7 +26,6 @@ namespace DevProxyApp
         private NativeSession _modelAnswerSession;
         private LocalProxyBridge _modelAnswerBridge;
         private readonly AntigravityRouteHistory _antigravityRoutes = new AntigravityRouteHistory();
-        private bool _antigravityRecoveryPending;
         private string _lastAntigravityReport;
         private System.Windows.Forms.Timer _sessionRefreshTimer;
         private volatile bool _showNativeLog;
@@ -398,8 +399,16 @@ namespace DevProxyApp
             worker.IsBackground = true; worker.SetApartmentState(System.Threading.ApartmentState.STA); worker.Start();
         }
 
-        private void RunPrimaryNativeAction()
+        private CancellationTokenSource _launchProbeCancellation;
+
+        private async void RunPrimaryNativeAction()
         {
+            if (_launchProbeCancellation != null) {
+                _primaryAppAction.Enabled = false;
+                _primaryAppAction.Text = "Отменяем проверку…";
+                _launchProbeCancellation.Cancel();
+                return;
+            }
             if (_preview) return;
             var target = SelectedNativeTarget(); NativeSession session;
             if (_nativeSessions.TryGetValue(target.Id, out session) && session.RunningProcess != null) {
@@ -416,11 +425,41 @@ namespace DevProxyApp
                 }
                 if (activation != DialogResult.OK || !HasLaunchConnection(target,config)) return;
             }
-            // Diagnostics are advisory. Launch uses saved parameters and must not
-            // depend on a stale probe result or a writable settings directory.
+            var route = AntigravityIntegration.IsIde(target.ExePath) ? config.AntigravityLaunchRoute() : null;
+            bool chooseAnother = false;
+            bool routeChecked = false;
             _nativeBusy = true; SetNativeButtonsEnabled(false);
             _primaryAppAction.Text = "Запуск…"; _primaryAppAction.Refresh();
             try {
+                if (route != null) {
+                    using (var cancellation = new CancellationTokenSource()) {
+                        _launchProbeCancellation = cancellation;
+                        _primaryAppAction.Text = "Отменить проверку";
+                        _primaryAppAction.Enabled = true;
+                        _appFeedback.Text = "Проверяем сохранённый маршрут Antigravity…";
+                        string failure;
+                        try {
+                            try {
+                                failure = await Task.Run(() => AutomaticAiRoute.CheckSavedAntigravityRoute(route, cancellation.Token), cancellation.Token);
+                            } catch (IOException probeError) { failure = probeError.Message; }
+                            cancellation.Token.ThrowIfCancellationRequested();
+                            if (IsDisposed || Disposing || _exitRequested) return;
+                        } finally {
+                            _launchProbeCancellation = null;
+                            if (!IsDisposed && !Disposing) _primaryAppAction.Enabled = false;
+                        }
+                        routeChecked = failure == null;
+                        if (!routeChecked) {
+                            var decision = MessageBox.Show(this, BugReports.Clean(failure) +
+                                "\r\n\r\nДа — запустить с сохранённым маршрутом.\r\nНет — подобрать другой маршрут.",
+                                "Маршрут Antigravity не подтверждён", MessageBoxButtons.YesNoCancel,
+                                MessageBoxIcon.Information, MessageBoxDefaultButton.Button3);
+                            chooseAnother = decision == DialogResult.No;
+                            if (decision != DialogResult.Yes) return;
+                        }
+                    }
+                }
+                _primaryAppAction.Text = "Запуск…";
                 string error;
                 if (!LaunchTarget(target, out error)) {
                     MessageBox.Show(this, error ?? "Не удалось запустить приложение.", "Запуск приложения", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -428,11 +467,21 @@ namespace DevProxyApp
                     return;
                 }
                 string notice;
-                _appFeedback.Text = _nativeClientNotices.TryGetValue(target.Id,out notice) ? "Процесс запущен. "+notice : "Процесс запущен. Доступ к сервису можно проверить на вкладке «Диагностика».";
+                _appFeedback.Text = routeChecked ? "Маршрут проверен. Antigravity запущен. Отправьте запрос для проверки модели." :
+                    _nativeClientNotices.TryGetValue(target.Id,out notice) ? "Процесс запущен. "+notice : "Процесс запущен. Доступ к сервису можно проверить на вкладке «Диагностика».";
+            } catch (OperationCanceledException) {
+                if (!IsDisposed && !Disposing && !_exitRequested) _appFeedback.Text = "Проверка отменена. Antigravity не запускался.";
             } catch (Exception ex) {
+                if (IsDisposed || Disposing || _exitRequested) return;
                 MessageBox.Show(this, ex.Message, "Ошибка запуска", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 _appFeedback.Text = ex.Message;
-            } finally { _nativeBusy = false; SetNativeButtonsEnabled(true); QueueClientStatus(true); UpdateNativeStatus(); }
+            } finally {
+                _nativeBusy = false;
+                if (!IsDisposed && !Disposing && !_exitRequested) {
+                    SetNativeButtonsEnabled(true); QueueClientStatus(true); UpdateNativeStatus();
+                    if (chooseAnother) FindAutomaticAiRoute("Antigravity", route, null);
+                }
+            }
         }
 
         private static bool HasLaunchConnection(AppTarget target,ConfigManager config)
@@ -524,15 +573,6 @@ namespace DevProxyApp
             UpdateAppActionState();
         }
 
-        private void TryPrepareAntigravityRecovery(NativeSession session)
-        {
-            if (session.ModelRecoveryAttempted || _antigravityRecoveryPending || _nativeBusy || _patchInProgress ||
-                _routeChangeInProgress || _updatePreparing || _findingPublicProxy || session.RunningProcess == null ||
-                !session.ModelRouteObserved || session.ModelOutcome != AntigravityModelOutcome.RegionRejected) return;
-            FindAutomaticAiRoute("Antigravity", session.ModelDnsFallback ? null : session.ModelRoute,
-                session.ModelSmartDnsAddresses, backgroundSession: session);
-        }
-
         private void RememberAntigravityReport(NativeSession session)
         {
             _lastAntigravityReport = AntigravityRouteHistory.DiagnosticSummary(session,
@@ -594,7 +634,6 @@ namespace DevProxyApp
                     RememberAntigravityReport(session);
                     UpdateAppActionState();
                 }
-                TryPrepareAntigravityRecovery(session);
                 return;
             }
             session.ModelOutcome = outcome;
@@ -611,7 +650,6 @@ namespace DevProxyApp
                 (session.ModelSmartDnsAddresses.Count == 0 ? "" : " · Smart DNS " + string.Join(", ", session.ModelSmartDnsAddresses)));
             RememberAntigravityReport(session);
             UpdateAppActionState();
-            TryPrepareAntigravityRecovery(session);
         }
 
         private void UpdateAppRunStatus(AppTarget target, NativeSession runningSession)

@@ -220,6 +220,10 @@ namespace DevProxyApp {
    return ProbeWithDeadline(probe,token,extended?ExtendedRouteProbeTimeout:RouteProbeTimeout);
   }
 
+  internal static string CheckSavedAntigravityRoute(AiRoute route,CancellationToken token) {
+   return ProbeWithDeadline(attempt=>ProbeAntigravity(route,new HashSet<IPAddress>(),attempt),token,3000);
+  }
+
   static string ProbeWithDeadline(Func<CancellationToken,string> probe,CancellationToken token,int milliseconds) {
    using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(token)) {
     token.ThrowIfCancellationRequested();
@@ -249,7 +253,7 @@ namespace DevProxyApp {
 
   static readonly Check[] AntigravityApiChecks={
    new Check("cloudcode-pa.googleapis.com",AntigravityDiagnostics.ModelProbePath,status=>status==401,"{}"),
-   new Check("daily-cloudcode-pa.googleapis.com",AntigravityDiagnostics.ModelProbePath,status=>status==401,"{}",supplemental:true),
+   new Check("daily-cloudcode-pa.googleapis.com",AntigravityDiagnostics.LoadCodeAssistPath,status=>status==401,"{}"),
    new Check("aicode.googleapis.com","/",status=>Ok(status)||status==401||status==404,supplemental:true)
   };
 
@@ -322,6 +326,16 @@ namespace DevProxyApp {
    }
   }
 
+  internal static List<AiRoute> LocalCandidates(string custom,string reserve) {
+   var routes=new List<AiRoute>();
+   if(!string.IsNullOrWhiteSpace(custom)&&!ApplicationRuntime.IsDirectProxyValue(custom)&&!ManagedAccess.IsProfile(custom))
+    routes.Add(new AiRoute("Свой прокси",custom,null));
+   if(!string.IsNullOrWhiteSpace(reserve)&&!ManagedAccess.IsProfile(reserve))
+    routes.Add(new AiRoute("Резервный HTTPS-прокси",reserve,null));
+   routes.Add(new AiRoute("Системный маршрут / VPN","direct",null));
+   return routes;
+  }
+
   internal static IEnumerable<AiRoute> PublicProxyCombinations(PublicProxyScan scan,IList<AiRoute> configured,bool recent=false) {
    if(scan==null)yield break;
    var numbers=recent?scan.RecentRespondedNumbers().Take(2):scan.RespondedNumbers();
@@ -335,9 +349,15 @@ namespace DevProxyApp {
 
   internal static void IncludeExternalProfile(List<AiRoute> routes,ExternalConnectionProfile profile) {
    if(profile==null)return;
-   routes.RemoveAll(route=>route.Proxy==profile.Proxy&&route.Dns!=profile.Dns);
-   var selected=new AiRoute("Профиль внешнего клиента",profile.Proxy,profile.Dns);
-   if(!routes.Exists(selected.SameRoute))routes.Add(selected);
+   var selected=ExternalRoute(profile);
+   string upstream=selected.UpstreamKey;
+   routes.RemoveAll(route=>route.Proxy==profile.Proxy||
+    upstream!="direct"&&route.UpstreamKey==upstream);
+   routes.Add(selected);
+  }
+
+  static AiRoute ExternalRoute(ExternalConnectionProfile profile) {
+   return new AiRoute("Профиль внешнего клиента",profile.Proxy,profile.Dns){ProfileDns=profile.Dns!=null};
   }
 
   internal static void IncludeSelectedManagedProfile(List<AiRoute> routes,string mode,bool hasKey) {
@@ -354,9 +374,9 @@ namespace DevProxyApp {
 
   internal static IEnumerable<AiRoute> PreferredRoutes(AiRoute preferred,AiRoute current,string custom,string reserve,
    ExternalConnectionProfile profile=null,string mode="custom") {
+   if(profile!=null)yield return ExternalRoute(profile);
    if(preferred!=null)yield return preferred;
    if(current!=null)yield return current;
-   if(profile!=null)yield return new AiRoute("Профиль внешнего клиента",profile.Proxy,profile.Dns);
    if(custom!=null&&custom!="direct")yield return new AiRoute("Свой прокси",custom,null);
    var managed=SelectedManagedProfile(mode);
    if(managed!=null)yield return managed;
@@ -377,7 +397,7 @@ namespace DevProxyApp {
 
   internal static string Probe(AiRoute route,string service,CancellationToken token=default(CancellationToken),bool? profileDns=null) {
    using(var bridge=new LocalProxyBridge()) {
-    bool useProfileDns=profileDns??ConfigManager.Instance.UsesProfileDns(route.Proxy,route.Dns);
+    bool useProfileDns=profileDns??route.ProfileDns??ConfigManager.Instance.UsesProfileDns(route.Proxy,route.Dns);
     if(!bridge.StartForProbe(route.Proxy??"direct",route.Dns,token,useProfileDns))return "временный мост не запустился";
     return VerifyRunning(bridge.BoundPort,service,ManagedAccess.IsProfile(route.Proxy),token);
    }
@@ -552,31 +572,36 @@ namespace DevProxyApp {
   static string VerifyChecks(int port,Check[] checks,int timeout=ProbeTimeout,bool includeSupplemental=false,CancellationToken token=default(CancellationToken)) {
    token.ThrowIfCancellationRequested();
    if(port<=0)return "локальный мост не запустился";
+   if(checks.Length==0)return null;
    var errors=new string[checks.Length];
-   Parallel.For(0,checks.Length,new ParallelOptions{CancellationToken=token},index=>{
+   RunProbeWave(checks.Length,checks.Length,token,(index,attemptToken,stopSoon)=>{
     var check=checks[index];
     if(check.Supplemental&&!includeSupplemental)return;
-    for(int attempt=0;attempt<2;attempt++) {
-      token.ThrowIfCancellationRequested();
+    errors[index]=VerifyCheck(port,check,timeout,attemptToken);
+    if(errors[index]!=null&&!includeSupplemental)stopSoon();
+   });
+   token.ThrowIfCancellationRequested();
+   return Array.Exists(errors,error=>error!=null)?string.Join("; ",Array.FindAll(errors,error=>error!=null)):null;
+  }
+
+  static string VerifyCheck(int port,Check check,int timeout,CancellationToken token) {
+   bool retry=true;
+   while(true) {
+    token.ThrowIfCancellationRequested();
      try {
       string location;
       int status=AntigravityDiagnostics.ProbeHttpStatus(check.Host,check.Path,check.Body,port,check.Headers,timeout,out location,check.ContentType,token);
-      if(check.Accept(status)||(check.GoogleLogin&&IsGoogleLoginRedirect(status,location)))return;
-      if(attempt==0&&RetryableStatus(status))continue;
-      errors[index]=check.Host+" — HTTP "+status;
-      return;
+      if(check.Accept(status)||(check.GoogleLogin&&IsGoogleLoginRedirect(status,location)))return null;
+      if(!retry||!RetryableStatus(status))return check.Host+" — HTTP "+status;
      } catch(Exception error) {
       token.ThrowIfCancellationRequested();
        var failure=error as UpstreamConnectException;
       bool transient=error is TimeoutException||error is System.Net.Sockets.SocketException||error is ObjectDisposedException
        ||error is EndOfStreamException||failure!=null&&RetryableStatus(failure.Status);
-      if(attempt==0&&transient)continue;
-      errors[index]=check.Host+" — "+error.Message;
-      return;
+      if(!retry||!transient)return check.Host+" — "+error.Message;
      }
-    }
-   });
-   return Array.Exists(errors,error=>error!=null)?string.Join("; ",Array.FindAll(errors,error=>error!=null)):null;
+    retry=false;
+   }
   }
 
   static bool RetryableStatus(int status) {
@@ -638,7 +663,7 @@ namespace DevProxyApp {
     // Keep fast alternatives and let the preferred route finish if it is already close.
     Action passed=()=>{if(Interlocked.Exchange(ref found,1)==0)wave.CancelAfter(settleMilliseconds);};
     try {
-     Parallel.For(0,count,new ParallelOptions{MaxDegreeOfParallelism=parallelism,CancellationToken=wave.Token},
+    Parallel.For(0,count,new ParallelOptions{MaxDegreeOfParallelism=parallelism,CancellationToken=wave.Token},
       index=>probe(index,wave.Token,passed));
     } catch(OperationCanceledException) {
      token.ThrowIfCancellationRequested();

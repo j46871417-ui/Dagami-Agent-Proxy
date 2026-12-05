@@ -156,6 +156,16 @@ class ConnectionRecoveryChecks {
    var external=Config(Path.Combine(root,"external"));
    var selectExternal=typeof(ConfigManager).GetMethod("SaveExternalProfile",Private);
    var savedExternal=typeof(ConfigManager).GetMethod("SavedExternalProfile",Private);
+   foreach(var client in new[]{
+    new[]{"happ","socks5://127.0.0.1:10808"},new[]{"v2rayn","http://127.0.0.1:10808"},
+    new[]{"hiddify","socks5://127.0.0.1:12334"},new[]{"singbox","http://127.0.0.1:2080"},
+    new[]{"xray","socks5://127.0.0.1:1081"}
+   }) {
+    selectExternal.Invoke(external,new object[]{client[0],client[1],null,53200});
+    var savedClient=savedExternal.Invoke(external,new object[]{client[0]});
+    Assert((string)savedClient.GetType().GetField("Proxy",Private).GetValue(savedClient)==client[1],
+     "An external client lost its selected local endpoint");
+   }
    var profileDns=typeof(ConfigManager).GetMethod("UsesProfileDns",Private);
    const string local="socks5://fixture-user:external-secret@127.0.0.1:1080";
    const string doh="https://dns.example.invalid/dns-query",dot="tls://resolver.example.invalid:853";
