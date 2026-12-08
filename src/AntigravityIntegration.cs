@@ -52,6 +52,10 @@ namespace DevProxyApp
             string name = Path.GetFileName(executable ?? "");
             return name.Equals("Antigravity.exe", StringComparison.OrdinalIgnoreCase) || name.Equals("Antigravity IDE.exe", StringComparison.OrdinalIgnoreCase);
         }
+        internal static bool UsesLaunchRoute(string executable) {
+            return IsIde(executable) || string.Equals(Path.GetFileName(executable??""),"agy.exe",StringComparison.OrdinalIgnoreCase);
+        }
+
         public static bool Supports(string executable) {
             string name = Path.GetFileName(executable ?? "");
             return IsIde(executable) || name.Equals("agy.exe", StringComparison.OrdinalIgnoreCase) ||

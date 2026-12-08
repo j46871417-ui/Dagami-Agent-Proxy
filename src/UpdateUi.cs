@@ -9,19 +9,80 @@ namespace DevProxyApp {
  public partial class MainForm {
   LinkLabel _updateLink;
   System.Windows.Forms.Timer _updateTimer;
-  bool _checkingUpdate,_updatePreparing;
-  void StartUpdateChecks(){
-   _updateTimer=new System.Windows.Forms.Timer{Interval=6*60*60*1000};
-   _updateTimer.Tick+=(s,e)=>AutomaticUpdateCheck();_updateTimer.Start();
+  const int UpdateInterval = 6 * 60 * 60 * 1000;
+  const int UpdateRetryInterval = 15 * 60 * 1000;
+  bool _checkingUpdate, _updatePreparing, _updatesOpen, _updateBalloon;
+  string _notifiedUpdateTag;
+
+  void StartUpdateChecks() {
+   _updateTimer = new System.Windows.Forms.Timer { Interval = UpdateInterval };
+   _updateTimer.Tick += (s, e) => AutomaticUpdateCheck();
+   _updateTimer.Start();
+   if (_trayIcon != null) {
+    _trayIcon.BalloonTipClosed += (s, e) => _updateBalloon = false;
+    _trayIcon.BalloonTipClicked += (s, e) => {
+     if (!_updateBalloon || _exitRequested) return;
+     _updateBalloon = false;
+     ShowNativeWindow();
+     ExecuteNativeAction(OpenUpdates);
+    };
+   }
    BeginInvoke(new Action(AutomaticUpdateCheck));
   }
-  void AutomaticUpdateCheck(){
-   if(_checkingUpdate||_updatePreparing||!NativeUpdates.Preferences().AutomaticChecks)return;
-   var cache=NativeUpdates.Cache();if(cache!=null&&(DateTime.UtcNow-cache.CheckedUtc).TotalHours<6){ShowUpdateNotice(cache.Release);return;}
-   _checkingUpdate=true;
-   ThreadPool.QueueUserWorkItem(o=>{var result=new UpdateCache{CheckedUtc=DateTime.UtcNow};try{result.Release=NativeUpdates.Check(NativeUpdates.Preferences().IncludePrereleases);}catch(Exception ex){result.Error="GitHub: "+ex.GetType().Name+". Повторите проверку в окне обновлений.";Logger.Log("[Updates] "+result.Error);}try{NativeUpdates.SaveCache(result);}catch(Exception ex){Logger.Log("[Updates] cache "+ex.GetType().Name);}try{BeginInvoke(new Action(()=>{_checkingUpdate=false;ShowUpdateNotice(result.Release);}));}catch(InvalidOperationException){}});
+
+  void AutomaticUpdateCheck() {
+   if (_checkingUpdate || _updatePreparing || _updatesOpen || _exitRequested) return;
+   var preferences = NativeUpdates.Preferences();
+   if (!preferences.AutomaticChecks) return;
+   var cache = NativeUpdates.Cache();
+   if (cache != null && string.IsNullOrEmpty(cache.Error) &&
+       (DateTime.UtcNow - cache.CheckedUtc).TotalHours < 6) {
+    ShowUpdateNotice(cache.Release, true);
+    return;
+   }
+
+   _checkingUpdate = true;
+   ThreadPool.QueueUserWorkItem(_ => {
+    UpdateRelease release = cache == null ? null : cache.Release;
+    bool success = false;
+    try {
+     release = NativeUpdates.Check(preferences.IncludePrereleases);
+     success = true;
+     NativeUpdates.SaveCache(new UpdateCache { CheckedUtc = DateTime.UtcNow, Release = release });
+    } catch (Exception error) {
+     Logger.Trace("[Updates] " + error.GetType().Name);
+    }
+    try {
+     BeginInvoke(new Action(() => {
+      _checkingUpdate = false;
+      if (IsDisposed || Disposing || _exitRequested) return;
+      _updateTimer.Interval = success ? UpdateInterval : UpdateRetryInterval;
+      if (!success || preferences.IncludePrereleases == NativeUpdates.Preferences().IncludePrereleases)
+       ShowUpdateNotice(release, success);
+      else _updateTimer.Interval = UpdateRetryInterval;
+     }));
+    } catch (InvalidOperationException) { }
+   });
   }
-  void ShowUpdateNotice(UpdateRelease release){if(_updateLink==null)return;bool available=NativeUpdates.IsNewer(release)&&(NativeUpdates.Preferences().IncludePrereleases||!release.Prerelease);_updateLink.Text=available?"Доступно обновление\n"+release.Tag:"Обновления\n"+Brand.ReleaseTag;}
+
+  internal static bool ShouldNotifyUpdate(UpdateRelease release, UpdatePreferences preferences, string notifiedTag) {
+   return preferences.AutomaticChecks && NativeUpdates.IsNewer(release) &&
+    (preferences.IncludePrereleases || !release.Prerelease) && release.Tag != notifiedTag;
+  }
+
+  void ShowUpdateNotice(UpdateRelease release, bool notify = false) {
+   if (_updateLink == null || _updateLink.IsDisposed) return;
+   var preferences = NativeUpdates.Preferences();
+   bool available = NativeUpdates.IsNewer(release) && (preferences.IncludePrereleases || !release.Prerelease);
+   _updateLink.Text = available ? "Доступно обновление\n" + release.Tag : "Обновления\n" + Brand.ReleaseTag;
+   if (!notify || _updatesOpen || _trayIcon == null || !_trayIcon.Visible ||
+       !ShouldNotifyUpdate(release, preferences, _notifiedUpdateTag)) return;
+
+   _notifiedUpdateTag = release.Tag;
+   _updateBalloon = true;
+   _trayIcon.ShowBalloonTip(7000, "Доступно обновление Dagami",
+    "Вышла версия " + release.Tag + ". Нажмите, чтобы открыть обновления.", ToolTipIcon.Info);
+  }
   string CanInstallUpdate(){
    if(_patchInProgress||_nativeBusy)return "Дождитесь завершения текущей операции.";
    if(HasRunningSessions())return "Завершите проксируемые программы перед установкой. Они не будут остановлены автоматически.";
@@ -29,7 +90,16 @@ namespace DevProxyApp {
    if(NativeUpdates.CliBusy())return "Работает CLI через Dagami. Завершите его перед установкой.";
    return null;
   }
-  void OpenUpdates(){using(var form=new UpdateForm(CanInstallUpdate,value=>_updatePreparing=value,()=>BeginInvoke(new Action(ExitApplication))))ShowThemedDialog(form);ShowUpdateNotice(NativeUpdates.Cache()==null?null:NativeUpdates.Cache().Release);}
+  void OpenUpdates() {
+   if (_updatesOpen) return;
+   _updatesOpen = true;
+   try {
+    using (var form = new UpdateForm(CanInstallUpdate, value => _updatePreparing = value,
+     () => BeginInvoke(new Action(ExitApplication)))) ShowThemedDialog(form);
+    var cache = NativeUpdates.Cache();
+    ShowUpdateNotice(cache == null ? null : cache.Release);
+   } finally { _updatesOpen = false; }
+  }
  }
  public sealed class UpdateForm : Form {
   readonly Label version=new Label{AutoSize=false,Dock=DockStyle.Fill};

@@ -36,16 +36,42 @@ type Bridge struct {
 	accepted atomic.Uint64
 	active   atomic.Int32
 	outbound atomic.Uint64
+	paid     bool
+	sent     atomic.Uint64
+	received atomic.Uint64
 }
 
 type BridgeStats struct {
 	Accepted uint64
 	Active   int32
 	Outbound uint64
+	Paid     *TunnelTraffic
+}
+
+// TunnelTraffic counts bytes forwarded through one paid bridge, excluding
+// the upstream proxy handshake. It is not a provider billing estimate.
+type TunnelTraffic struct {
+	Sent     uint64 `json:"sent"`
+	Received uint64 `json:"received"`
 }
 
 func (b *Bridge) Stats() BridgeStats {
-	return BridgeStats{b.accepted.Load(), b.active.Load(), b.outbound.Load()}
+	stats := BridgeStats{Accepted: b.accepted.Load(), Active: b.active.Load(), Outbound: b.outbound.Load()}
+	if b.paid {
+		stats.Paid = &TunnelTraffic{Sent: b.sent.Load(), Received: b.received.Load()}
+	}
+	return stats
+}
+
+type trafficWriter struct {
+	io.Writer
+	count *atomic.Uint64
+}
+
+func (w trafficWriter) Write(data []byte) (int, error) {
+	n, err := w.Writer.Write(data)
+	w.count.Add(uint64(n))
+	return n, err
 }
 func ParseProxy(raw string) (*url.URL, error) {
 	if raw == "direct" || raw == "" {
@@ -236,15 +262,20 @@ func (b *Bridge) serve(c net.Conn) {
 	}
 	b.outbound.Add(1)
 	defer b.drop(upstream)
+	var upload, download io.Writer = upstream, c
+	if b.paid {
+		upload = trafficWriter{upstream, &b.sent}
+		download = trafficWriter{c, &b.received}
+	}
 	if req.Method != "CONNECT" {
 		req.RequestURI = ""
 		req.Close = true
-		if e = req.Write(upstream); e != nil {
+		if e = req.Write(upload); e != nil {
 			return
 		}
 		c.SetDeadline(time.Time{})
 		upstream.SetDeadline(time.Time{})
-		io.Copy(c, upstream)
+		io.Copy(download, upstream)
 		return
 	}
 	if _, e = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n"); e != nil {
@@ -253,8 +284,8 @@ func (b *Bridge) serve(c net.Conn) {
 	c.SetDeadline(time.Time{})
 	upstream.SetDeadline(time.Time{})
 	done := make(chan struct{})
-	go func() { io.Copy(upstream, requestReader); closeWrite(upstream); close(done) }()
-	io.Copy(c, upstream)
+	go func() { io.Copy(upload, requestReader); closeWrite(upstream); close(done) }()
+	io.Copy(download, upstream)
 	closeWrite(c)
 	// Bound a peer that never finishes its upload after the response closed.
 	drain := time.Now().Add(5 * time.Second)
@@ -307,6 +338,10 @@ func (b *Bridge) dialOnce(ctx context.Context, host string, port int) (net.Conn,
 	if e != nil {
 		return nil, e
 	}
+	raw := c
+	// The context owns the socket until the proxy handshake completes.
+	stopCancel := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stopCancel()
 	success := false
 	defer func() {
 		if !success {
@@ -330,6 +365,9 @@ func (b *Bridge) dialOnce(ctx context.Context, host string, port int) (net.Conn,
 		e = socksConnect(c, u, host, port)
 	default:
 		e = httpConnect(c, u, host, port, b.proof)
+	}
+	if !stopCancel() {
+		return nil, ctx.Err()
 	}
 	if e != nil {
 		return nil, e

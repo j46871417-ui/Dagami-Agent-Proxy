@@ -36,10 +36,30 @@ class UpdateChecks {
   Assert(UpdateVersion.Parse("0.1.0-alpha.5+build.2").CompareTo(UpdateVersion.Parse("v0.1.0-alpha.5"))==0,"Build metadata changes order");
   Reject(()=>UpdateVersion.Parse("v0.1.0/../../bad"));
   Reject(()=>UpdateVersion.Parse("v0.1.0-alpha..2"));Reject(()=>UpdateVersion.Parse("v0.1.0-alpha.02"));
+  var shouldNotify=typeof(MainForm).GetMethod("ShouldNotifyUpdate",BindingFlags.Static|BindingFlags.NonPublic);
+  var releaseNotice=new UpdateRelease{Tag="v9.0.0"};
+  var preferences=new UpdatePreferences();
+  Func<string,bool> notify=seen=>(bool)shouldNotify.Invoke(null,new object[]{releaseNotice,preferences,seen});
+  Assert(notify(null)&&!notify(releaseNotice.Tag),"Notification policy repeated a release or missed a new one");
+  preferences.AutomaticChecks=false;
+  Assert(!notify(null),"Notifications ignored automatic update preference");
+  preferences.AutomaticChecks=true;
+  preferences.IncludePrereleases=false;
+  releaseNotice.Prerelease=true;
+  Assert(!notify(null),"Prerelease bypassed update preference");
+  releaseNotice.Prerelease=false;
+  releaseNotice.Tag="malformed cached version";
+  Assert(!notify(null),"Malformed cached release qualified for notification");
   var json=new JavaScriptSerializer();var entries=new[]{Entry("v9.0.0",false,false,false),Entry("v0.1.0-alpha.2",true,false),Entry("v0.1.0-alpha.8",true,true),Entry("v0.1.0-alpha.6",true,false)};
   Assert(NativeUpdates.SelectRelease(json.Serialize(entries),true).Tag=="v0.1.0-alpha.6","Did not select prerelease pair");
   Assert(NativeUpdates.SelectRelease(json.Serialize(entries),false)==null,"Excluded channel leaked alpha");
   Assert(NativeUpdates.SelectRelease(json.Serialize(new[]{Entry("v0.1.0",false,false),Entry("v0.1.0-alpha.9",true,false)}),true).Tag=="v0.1.0","Stable SemVer incorrectly ordered");
+  var brokenRelease=Entry("v10.0.0",false,false);
+  brokenRelease["assets"]=new[]{new{name="DagamiAgentProxy.exe",state="uploaded",size=1024,digest="",
+   browser_download_url="https://github.com/"+NativeUpdates.Repository+"/releases/download/v10.0.0/DagamiAgentProxy.exe"}};
+  var mixedFeed=new[]{brokenRelease,Entry("v9.0.0",false,false),new Dictionary<string,object>()};
+  Assert(NativeUpdates.SelectRelease(json.Serialize(mixedFeed),false).Tag=="v9.0.0",
+   "An incomplete release prevented detection of a valid update");
   foreach(string url in new[]{"http://github.com/file","https://github.com.evil.invalid/file","https://user:secret@github.com/file","https://github.com:444/file","https://example.com/file"})Assert(!UpdateNetwork.Allowed(new Uri(url)),"Bad redirect allowed");
   foreach(string host in new[]{"api.github.com","github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"})Assert(UpdateNetwork.Allowed(new Uri("https://"+host+"/file")),"GitHub host missing");
   string work=Path.GetDirectoryName(typeof(MainForm).Assembly.Location);

@@ -43,7 +43,7 @@ namespace DevProxyApp
 
             body.Controls.Add(new Label { Dock = DockStyle.Fill, ForeColor = FluentTheme.Muted,
                 Text = "Выбор сервиса задаёт адрес тестового запроса. Общий маршрут для приложений сохраняется." }, 0, 1);
-            var routeActions = new FlowLayoutPanel { Dock=DockStyle.Fill, WrapContents=false, Margin=Padding.Empty };
+            var routeActions = new FlowLayoutPanel { Dock=DockStyle.Fill, WrapContents=false, AutoScroll=true, Margin=Padding.Empty };
             _probeService = new ComboBox { Name="ProbeServicePicker", Width=132, DropDownStyle=ComboBoxStyle.DropDownList,
                 AccessibleName="Сервис для проверки общего маршрута", Margin=new Padding(3,6,8,0) };
             _probeService.Items.AddRange(new object[] { "Antigravity", "Gemini", "Cursor", "Codex", "Claude" });
@@ -52,6 +52,7 @@ namespace DevProxyApp
             routeActions.Controls.Add(_probeService);
             AddNativeButton(routeActions, "Проверить маршрут", CheckFluentProxy);
             ((FluentButton)_nativeButtons[_nativeButtons.Count - 1]).Primary = true;
+            AddNativeButton(routeActions, "Сравнить маршруты", CompareFluentRoutes);
             body.Controls.Add(routeActions, 0, 2);
             body.RowStyles.Add(new RowStyle(SizeType.Absolute, 30)); body.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             card.Controls.Add(body); page.Controls.Add(card, 0, 0);

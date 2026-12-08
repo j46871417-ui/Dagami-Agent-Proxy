@@ -731,6 +731,77 @@ namespace DevProxyApp
         private readonly object _connectionLock = new object();
 
         private readonly HashSet<TcpClient> _connections = new HashSet<TcpClient>();
+        private readonly Dictionary<TcpClient,Tuple<int,TcpClient>> _modelTunnels =
+            new Dictionary<TcpClient,Tuple<int,TcpClient>>();
+
+        private void TrackModelTunnel(Uri destination,int pid,TcpClient client,TcpClient upstream) {
+            if(pid<=0||destination.Port!=443||!IsCloudCodeApiHost(destination.Host))return;
+            lock(_connectionLock)if(_connections.Contains(client))
+                _modelTunnels[client]=Tuple.Create(pid,upstream);
+        }
+
+        internal void CloseRejectedModelTunnels(HashSet<int> processes) {
+            var rejected=new List<KeyValuePair<TcpClient,Tuple<int,TcpClient>>>();
+            lock(_connectionLock)foreach(var pair in _modelTunnels)
+                if(processes.Contains(pair.Value.Item1))rejected.Add(pair);
+            foreach(var pair in rejected) {
+                CloseConnection(pair.Key);
+                CloseConnection(pair.Value.Item2);
+            }
+        }
+        private readonly object _routeSwitchLock = new object();
+        private readonly List<LocalProxyBridge> _retiredRoutes = new List<LocalProxyBridge>();
+        private LocalProxyBridge _nextRoute;
+
+        internal LocalProxyBridge CurrentRoute {
+            get { lock(_routeSwitchLock)return _nextRoute??this; }
+        }
+
+        internal bool SwitchConnectionsTo(LocalProxyBridge next,Action persist) {
+            lock(_routeSwitchLock) {
+                if(!_running||next==null||!next._running||next==this)return false;
+                for(int i=_retiredRoutes.Count-1;i>=0;i--) {
+                    var worker=_retiredRoutes[i];
+                    lock(worker._connectionLock)if(worker._connections.Count!=0)continue;
+                    worker.Dispose();
+                    _retiredRoutes.RemoveAt(i);
+                }
+                if(_retiredRoutes.Count>=4)return false;
+                persist();
+                // Keep the published port, PAC and established streams. The
+                // new worker only accepts sockets passed to it by this listener.
+                next._listener.Stop();
+                next.BoundPort=BoundPort;
+                if(_nextRoute!=null)_retiredRoutes.Add(_nextRoute);
+                _nextRoute=next;
+                return true;
+            }
+        }
+
+        internal void RestoreConnectionsAfterFailedSwitch(LocalProxyBridge rejected,LocalProxyBridge previous) {
+            lock(_routeSwitchLock) {
+                if(!_running||_nextRoute!=rejected)return;
+                _retiredRoutes.Remove(previous);
+                _nextRoute=previous==this?null:previous;
+            }
+        }
+
+        private void QueueClient(TcpClient client) {
+            if(!_connectionSlots.Wait(0)) {
+                try {
+                    var stream=client.GetStream();
+                    stream.WriteTimeout=500;
+                    byte[] busy=Encoding.ASCII.GetBytes("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    stream.Write(busy,0,busy.Length);
+                } catch {} finally {client.Close();}
+                return;
+            }
+            try {
+                TrackConnection(client);
+                if(!ThreadPool.QueueUserWorkItem(HandleConnection,client))
+                    throw new IOException("Не удалось поставить соединение в очередь.");
+            } catch {CloseConnection(client);_connectionSlots.Release();}
+        }
 
         private void TrackConnection(TcpClient client) {
 
@@ -748,7 +819,10 @@ namespace DevProxyApp
 
             if (client == null) return;
 
-            lock (_connectionLock) _connections.Remove(client);
+            lock (_connectionLock) {
+                _connections.Remove(client);
+                _modelTunnels.Remove(client);
+            }
 
             try { client.Close(); } catch { }
 
@@ -801,6 +875,34 @@ namespace DevProxyApp
 
         private int _activeConnections;
         private long _totalConnections, _establishedTunnels;
+        private long _paidSent, _paidReceived, _reserveSent, _reserveReceived;
+        private enum TunnelTraffic { None, Paid, Reserve }
+
+        internal string MeteredTrafficStatus {
+            get {
+                var parts = new List<string>();
+                long paidSent = Interlocked.Read(ref _paidSent), paidReceived = Interlocked.Read(ref _paidReceived);
+                long reserveSent = Interlocked.Read(ref _reserveSent), reserveReceived = Interlocked.Read(ref _reserveReceived);
+                if ((_managed != null && _managed.PaidPool) || paidSent != 0 || paidReceived != 0)
+                    parts.Add("платный CONNECT ↑ " + paidSent + " Б ↓ " + paidReceived + " Б");
+                if (_httpsFailover != null || reserveSent != 0 || reserveReceived != 0)
+                    parts.Add("HTTPS-резерв ↑ " + reserveSent + " Б ↓ " + reserveReceived + " Б");
+                return string.Join(" · ", parts);
+            }
+        }
+
+        private void AddTunnelTraffic(TunnelTraffic traffic, bool upload, int count) {
+            switch (traffic) {
+                case TunnelTraffic.Paid:
+                    if (upload) Interlocked.Add(ref _paidSent, count);
+                    else Interlocked.Add(ref _paidReceived, count);
+                    break;
+                case TunnelTraffic.Reserve:
+                    if (upload) Interlocked.Add(ref _reserveSent, count);
+                    else Interlocked.Add(ref _reserveReceived, count);
+                    break;
+            }
+        }
         internal sealed class AntigravityApiPeer
         {
             internal long Sequence;
@@ -845,7 +947,16 @@ namespace DevProxyApp
         public const int MaximumConcurrentConnections = 128;
         private readonly SemaphoreSlim _connectionSlots = new SemaphoreSlim(MaximumConcurrentConnections);
 
-        public int ActiveConnections {get{return Interlocked.CompareExchange(ref _activeConnections,0,0);}}
+        public int ActiveConnections {
+            get {
+                lock (_routeSwitchLock) {
+                    int active = Volatile.Read(ref _activeConnections);
+                    if (_nextRoute != null) active += Volatile.Read(ref _nextRoute._activeConnections);
+                    foreach (var route in _retiredRoutes) active += Volatile.Read(ref route._activeConnections);
+                    return active;
+                }
+            }
+        }
         public long TotalConnections {get{return Interlocked.Read(ref _totalConnections);}}
         public long EstablishedTunnels {get{return Interlocked.Read(ref _establishedTunnels);}}
 
@@ -990,6 +1101,11 @@ namespace DevProxyApp
                         bindError = socketError == null ? error.GetType().Name : socketError.SocketErrorCode.ToString();
 
                         try { if (_listener != null) _listener.Stop(); } catch { }
+            lock(_routeSwitchLock) {
+                if(_nextRoute!=null){_nextRoute.Dispose();_nextRoute=null;}
+                foreach(var retired in _retiredRoutes)retired.Dispose();
+                _retiredRoutes.Clear();
+            }
 
                         _listener = null; BoundPort = 0;
 
@@ -1044,14 +1160,7 @@ namespace DevProxyApp
 
                     TcpClient client = _listener.AcceptTcpClient();
 
-                    if(!_connectionSlots.Wait(0)) {
-                        try {client.GetStream().WriteTimeout=500;byte[] busy=Encoding.ASCII.GetBytes("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");client.GetStream().Write(busy,0,busy.Length);}catch{}finally{client.Close();}
-                        continue;
-                    }
-                    try {
-                        TrackConnection(client);
-                        if(!ThreadPool.QueueUserWorkItem(state=>HandleConnection(state),client))throw new IOException("Не удалось поставить соединение в очередь.");
-                    } catch {CloseConnection(client);_connectionSlots.Release();throw;}
+                    lock(_routeSwitchLock)(_nextRoute??this).QueueClient(client);
 
                 }
 
@@ -1326,6 +1435,7 @@ namespace DevProxyApp
                 bool configuredTunnel = _upstreamHost!=null&&method.Equals("CONNECT",StringComparison.OrdinalIgnoreCase)&&
                     (dnsEndpoint==null?failover!=null:_resolveBeforeProxy);
                 byte[] initialProxyData=null;
+                TunnelTraffic traffic=TunnelTraffic.None;
 
                 if (configuredTunnel) {
                     phase="upstream-CONNECT";
@@ -1335,6 +1445,7 @@ namespace DevProxyApp
                     upstream=tunnel.Socket;
                     upstreamStream=tunnel.Stream;
                     initialProxyData=tunnel.InitialData;
+                    traffic=tunnel.Traffic;
                 }
                 else if (dnsEndpoint == null && _upstreamHost == null)
 
@@ -1400,8 +1511,15 @@ namespace DevProxyApp
                         tunnelEstablished = true;
 
                         NoteAntigravityApiConnection(requestDestination, peerPid, dnsEndpoint, dnsSource);
-                        if (initialProxyData!=null)clientStream.Write(initialProxyData,0,initialProxyData.Length);
-                        if (bodyOffset < totalRead) upstreamStream.Write(buffer, bodyOffset, totalRead - bodyOffset);
+                        TrackModelTunnel(requestDestination,peerPid,client,upstream);
+                        if (initialProxyData!=null) {
+                            clientStream.Write(initialProxyData,0,initialProxyData.Length);
+                            AddTunnelTraffic(traffic,false,initialProxyData.Length);
+                        }
+                        if (bodyOffset < totalRead) {
+                            upstreamStream.Write(buffer,bodyOffset,totalRead-bodyOffset);
+                            AddTunnelTraffic(traffic,true,totalRead-bodyOffset);
+                        }
 
                         if (routedHost != null) lock (_routeLock)
 
@@ -1413,7 +1531,7 @@ namespace DevProxyApp
 
                         }
 
-                        Relay(clientStream, upstreamStream, client, upstream, connection);
+                        Relay(clientStream, upstreamStream, client, upstream, connection, traffic);
 
                         relaying = true;
 
@@ -1431,8 +1549,9 @@ namespace DevProxyApp
                         byte[] success = Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n");
                         clientStream.Write(success, 0, success.Length); clientStream.Flush(); tunnelEstablished = true;
                         NoteAntigravityApiConnection(requestDestination, peerPid, null, null);
+                        TrackModelTunnel(requestDestination,peerPid,client,upstream);
                         if (bodyOffset < totalRead) upstreamStream.Write(buffer, bodyOffset, totalRead - bodyOffset);
-                        Relay(clientStream, upstreamStream, client, upstream, connection); relaying = true; return;
+                        Relay(clientStream, upstreamStream, client, upstream, connection, traffic); relaying = true; return;
                     }
                     string outgoingSocks = HttpWire.RequestHeaders(headerText, destination, false, null);
                     byte[] socksBody = new byte[totalRead-bodyOffset];
@@ -1525,17 +1644,20 @@ namespace DevProxyApp
                         tunnelEstablished = true;
 
                         NoteAntigravityApiConnection(requestDestination, peerPid, null, null);
+                        TrackModelTunnel(requestDestination,peerPid,client,upstream);
+                        if (_managed != null && _managed.PaidPool) traffic=TunnelTraffic.Paid;
                         int upstreamHeaderEnd = respText.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4;
 
-                        if (upstreamHeaderEnd > 3 && upstreamHeaderEnd < respRead)
-
+                        if (upstreamHeaderEnd > 3 && upstreamHeaderEnd < respRead) {
                             clientStream.Write(respBuf, upstreamHeaderEnd, respRead - upstreamHeaderEnd);
-
-                        if (bodyOffset < totalRead)
-
+                            AddTunnelTraffic(traffic,false,respRead-upstreamHeaderEnd);
+                        }
+                        if (bodyOffset < totalRead) {
                             upstreamStream.Write(buffer, bodyOffset, totalRead - bodyOffset);
+                            AddTunnelTraffic(traffic,true,totalRead-bodyOffset);
+                        }
 
-                        Relay(clientStream, upstreamStream, client, upstream, connection);
+                        Relay(clientStream, upstreamStream, client, upstream, connection, traffic);
 
                         relaying = true;
 
@@ -1585,6 +1707,10 @@ namespace DevProxyApp
 
             {
 
+                if(!_running) {
+                    Logger.Trace(connection + " canceled phase=" + phase + " elapsed_ms=" + elapsed.ElapsedMilliseconds);
+                    return;
+                }
                 Logger.Trace(connection + " failed phase=" + phase + " elapsed_ms=" + elapsed.ElapsedMilliseconds + " " + ErrorKind(ex));
 
                 try
@@ -1673,13 +1799,17 @@ namespace DevProxyApp
             internal TcpClient Socket;
             internal Stream Stream;
             internal byte[] InitialData;
+            internal TunnelTraffic Traffic;
         }
 
         private UpstreamTunnel OpenConfiguredTunnel(string authority,Uri reserve) {
             Stream stream;
             var socket=ConnectUpstream(null,out stream,reserve);
             try {
-                var tunnel=new UpstreamTunnel{Socket=socket,Stream=stream};
+                var tunnel=new UpstreamTunnel {
+                    Socket=socket, Stream=stream,
+                    Traffic=reserve!=null?TunnelTraffic.Reserve:_managed!=null&&_managed.PaidPool?TunnelTraffic.Paid:TunnelTraffic.None
+                };
                 if(reserve==null&&_socksProxy!=null) {
                     var target=HttpDestination("CONNECT",authority,"");
                     UpstreamProxyDiagnostics.ConnectSocks(stream,_socksProxy,target.IdnHost,target.Port);
@@ -1716,33 +1846,37 @@ namespace DevProxyApp
 
         {
 
-            if (endpoint == null && reserve==null && _managed != null) return _managed.ConnectTls(out stream);
+            if (endpoint == null && reserve==null && _managed != null) return _managed.ConnectTls(out stream,TrackConnection,CloseConnection);
             var tcp = new TcpClient();
 
             try {
 
                 tcp.NoDelay = true;
+                Socket socket=tcp.Client;
+                TrackConnection(tcp);
                 string connectHost = reserve!=null ? reserve.IdnHost.Trim('[',']') : endpoint==null ? _upstreamHost : endpoint.ToString();
                 int connectPort = reserve!=null ? reserve.Port : endpoint==null ? _upstreamPort : 443;
                 int connectTimeout = reserve!=null ? 3500 : endpoint==null ? 8000 : 4500;
                 try {
-                    var result = tcp.BeginConnect(connectHost, connectPort, null, null);
+                    var result = socket.BeginConnect(connectHost, connectPort, null, null);
                     using (result.AsyncWaitHandle) {
                         if (!result.AsyncWaitHandle.WaitOne(connectTimeout)) throw new TimeoutException("Upstream connection timed out.");
-                        tcp.EndConnect(result);
+                        socket.EndConnect(result);
                     }
                 } catch {
-                    if (endpoint == null) throw;
-                    try { tcp.Close(); } catch { }
+                    if (endpoint == null||!_running) throw;
+                    CloseConnection(tcp);
                     tcp = new TcpClient { NoDelay = true };
-                    var retry = tcp.BeginConnect(connectHost, connectPort, null, null);
+                    socket=tcp.Client;
+                    TrackConnection(tcp);
+                    var retry = socket.BeginConnect(connectHost, connectPort, null, null);
                     using (retry.AsyncWaitHandle) {
                         if (!retry.AsyncWaitHandle.WaitOne(4500)) throw new TimeoutException("Upstream connection timed out.");
-                        tcp.EndConnect(retry);
+                        socket.EndConnect(retry);
                     }
                 }
 
-                stream = tcp.GetStream(); stream.ReadTimeout = reserve==null?15000:6000; stream.WriteTimeout = stream.ReadTimeout;
+                stream = new NetworkStream(socket,false); stream.ReadTimeout = reserve==null?15000:6000; stream.WriteTimeout = stream.ReadTimeout;
 
                 if (endpoint != null && ConfigManager.Instance.DnsObfuscation) {
 
@@ -1750,7 +1884,7 @@ namespace DevProxyApp
 
                     if (dpiMode != DpiDesyncMode.Off && dpiMode != DpiDesyncMode.ExternalEngine)
 
-                        stream = new DpiDesyncStream(stream, tcp.Client, dpiMode);
+                        stream = new DpiDesyncStream(stream, socket, dpiMode);
 
                 }
 
@@ -1763,9 +1897,9 @@ namespace DevProxyApp
 
                 }
 
-                TrackConnection(tcp); return tcp;
+                return tcp;
 
-            } catch { tcp.Close(); throw; }
+            } catch { CloseConnection(tcp); throw; }
 
         }
 
@@ -1957,7 +2091,7 @@ namespace DevProxyApp
 
         }
 
-        private void Relay(Stream first, Stream second, IDisposable client, IDisposable upstream, string connection) {
+        private void Relay(Stream first, Stream second, IDisposable client, IDisposable upstream, string connection, TunnelTraffic traffic=TunnelTraffic.None) {
             if (first.CanTimeout) first.ReadTimeout = Timeout.Infinite;
             if (second.CanTimeout) second.ReadTimeout = Timeout.Infinite;
             Interlocked.Increment(ref _activeConnections);
@@ -1977,11 +2111,11 @@ namespace DevProxyApp
                     try { drain.Change(5000, Timeout.Infinite); } catch (ObjectDisposedException) { }
                 }
             };
-            PipeAsync(first, second, upstream as TcpClient, failure=>finished(failure), connection + " client->upstream");
-            PipeAsync(second, first, client as TcpClient, failure=>finished(true), connection + " upstream->client");
+            PipeAsync(first, second, upstream as TcpClient, failure=>finished(failure), connection + " client->upstream", traffic, true);
+            PipeAsync(second, first, client as TcpClient, failure=>finished(true), connection + " upstream->client", traffic, false);
         }
 
-        private async void PipeAsync(Stream from, Stream to, TcpClient destination, Action<bool> finished, string connection) {
+        private async void PipeAsync(Stream from, Stream to, TcpClient destination, Action<bool> finished, string connection, TunnelTraffic traffic, bool upload) {
             byte[] buffer = new byte[16384]; long bytes = 0;
             var elapsed = Stopwatch.StartNew(); string outcome = "EOF";
             try {
@@ -1989,10 +2123,12 @@ namespace DevProxyApp
                 while ((count = await from.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0) {
                     await to.WriteAsync(buffer, 0, count).ConfigureAwait(false);
                     bytes += count;
+                    AddTunnelTraffic(traffic,upload,count);
                 }
             } catch (Exception failure) { outcome = ErrorKind(failure); }
             finally {
-                CompleteWrite(to, destination); finished(outcome!="EOF");
+                try { CompleteWrite(to, destination); }
+                finally { finished(outcome!="EOF"); }
                 Logger.Trace(connection + " end=" + outcome + " bytes=" + bytes + " elapsed_ms=" + elapsed.ElapsedMilliseconds);
             }
         }
@@ -2007,7 +2143,13 @@ namespace DevProxyApp
 
             if (destinationStream is SslStream) return;
 
-            try { if (destination != null) destination.Client.Shutdown(SocketShutdown.Send); } catch (SocketException) { } catch (ObjectDisposedException) { }
+            // A rejected tunnel or bridge shutdown may already have closed the client.
+            Socket socket = destination == null ? null : destination.Client;
+            if (socket == null) return;
+
+            try { socket.Shutdown(SocketShutdown.Send); }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
 
         }
 
@@ -2018,10 +2160,15 @@ namespace DevProxyApp
             _running = false;
 
             try { if (_listener != null) _listener.Stop(); } catch { }
+            lock(_routeSwitchLock) {
+                if(_nextRoute!=null){_nextRoute.Dispose();_nextRoute=null;}
+                foreach(var retired in _retiredRoutes)retired.Dispose();
+                _retiredRoutes.Clear();
+            }
 
             TcpClient[] connections;
 
-            lock (_connectionLock) { connections = new TcpClient[_connections.Count]; _connections.CopyTo(connections); _connections.Clear(); }
+            lock (_connectionLock) { connections = new TcpClient[_connections.Count]; _connections.CopyTo(connections); _connections.Clear(); _modelTunnels.Clear(); }
 
             foreach (var client in connections) try { client.Close(); } catch { }
 
@@ -4565,14 +4712,14 @@ namespace DevProxyApp
                     if (dnsHost != null && !ManagedAccess.IsProfile(proxyUrl)) DnsProviders.Initialize();
                     _rescueBridge = new LocalProxyBridge();
 
-                    if (_rescueBridge.StartProfile(preferredPort,proxyUrl,dnsHost,settings.UsesProfileDns(proxyUrl,dnsHost)))
+                    if (_rescueBridge.StartProfile(preferredPort,proxyUrl,dnsHost,(candidate==null?null:candidate.ProfileDns)??settings.UsesProfileDns(proxyUrl,dnsHost)))
 
                     {
 
                         _bridgePort = _rescueBridge.BoundPort;
                         bool isPublic = candidate == null ? settings.UseProxy && settings.PublicProxySelected : candidate.PublicProxy;
                         _rescueAiRoute = new AiRoute("Текущий маршрут", proxyUrl, dnsHost, isPublic);
-                        if(candidate==null)_rescueBridge.ConfigureHttpsReserve(settings.HttpsReserveFor(proxyUrl,isPublic));
+                        if(candidate==null)_rescueBridge.ConfigureHttpsReserve(SessionHttpsReserve(settings,proxyUrl,isPublic));
 
                         Logger.Log("[+] Спасательный мост запущен на 127.0.0.1:" + _bridgePort);
 
@@ -4662,7 +4809,7 @@ namespace DevProxyApp
 
             {
 
-                bool antigravity = AntigravityIntegration.IsIde(target.ExePath);
+                bool antigravity = AntigravityIntegration.UsesLaunchRoute(target.ExePath);
                 var config = ConfigManager.Instance;
                 if(!string.IsNullOrEmpty(config.LastLoadError)){error=config.LastLoadError;return false;}
                 var launchRoute = !reuse && antigravity ? config.AntigravityLaunchRoute() : null;
@@ -4846,10 +4993,11 @@ namespace DevProxyApp
                     session.ModelLog = AntigravityModelLog.ForExecutable(target.ExePath);
                     if (session.ModelLog != null)
                     {
-                        session.ModelBridge = pendingBridge ?? _rescueBridge;
+                        var owner=pendingBridge??_rescueBridge;
+                        session.ModelBridge=owner==null?null:owner.CurrentRoute;
                         session.ModelRoute = launchRoute ?? _rescueAiRoute;
                         session.ModelPreparationStatus = modelPreparation;
-                        session.LastScannedModelTunnels = session.ModelBridge.AntigravityApiConnections;
+                        session.LastScannedModelTunnels = session.ModelBridge==null?0:session.ModelBridge.AntigravityApiConnections;
                     }
                 }
                 Process launched = Process.Start(psi);
@@ -4858,7 +5006,11 @@ namespace DevProxyApp
 
                 session.Processes.Add(launched);
                 if (!reuse && session.ModelLog != null) RememberAntigravityReport(session);
-                if(pendingBridge!=null){session.PrivateBridge=pendingBridge;pendingBridge=null;}
+                if(pendingBridge!=null) {
+                    session.PrivateBridge=pendingBridge;pendingBridge=null;
+                    session.PrivateRoute=launchRoute??new AiRoute("Маршрут приложения",config.EffectiveProxy,
+                        config.UseDagamiDns?config.DnsHost:null,config.PublicProxySelected);
+                }
                 if(gemini)Logger.Log("[Gemini] effective route="+(session.PrivateBridge!=null?"upstream-only":"shared-explicit-route")+" bridge=127.0.0.1:"+new Uri(localProxy).Port+"; доступ чата не проверен.");
 
                 try { if(!session.Job.AssignProcess(launched.Handle)) Logger.Log("[!] Job Object assignment failed; child-process tracking may be incomplete. Win32="+Marshal.GetLastWin32Error()); }

@@ -85,9 +85,13 @@ class ProxyFailureChecks {
    new object[]{"Remembered","http://127.0.0.1:8080/",null,false},null);
   routes.Add(old);
   chooser.GetMethod("IncludeExternalProfile",flags).Invoke(null,new object[]{routes,profile});
-  Assert(routes.Count==1&&!ReferenceEquals(routes[0],old)&&
+  Assert(routes.Count==3&&!routes.Contains(old)&&
    (bool)routeType.GetProperty("ProfileDns",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(routes[0],null),
-   "An older alias of the selected external proxy could bypass its DNS policy");
+   "The selected profile did not replace its older alias and retain both independent routes");
+  Assert((string)proxy.GetValue(routes[1])=="http://127.0.0.1:8080"&&dnsField.GetValue(routes[1])==null,
+   "A failing DNS would remove the standalone proxy");
+  Assert(proxy.GetValue(routes[2])==null&&(string)dnsField.GetValue(routes[2])=="https://resolver.example.invalid/dns-query",
+   "A failing proxy would remove the standalone DNS");
   var ranked=(IEnumerable)chooser.GetMethod("PreferredRoutes",flags).Invoke(null,new object[]{old,null,null,null,profile,"custom"});
   Assert((string)dnsField.GetValue(ranked.Cast<object>().First())=="https://resolver.example.invalid/dns-query",
    "A remembered route was prioritized over the explicitly selected profile");
@@ -144,10 +148,10 @@ class ProxyFailureChecks {
    return "http://192.0.2.63:8080";
   };
   Func<bool> more=()=>publicWindows.Count<2;
-  var result=select.Invoke(null,new object[]{plan,probe,publicWave,null,null,CancellationToken.None,null,history,more,false});
+  var result=select.Invoke(null,new object[]{plan,probe,publicWave,null,null,CancellationToken.None,null,history,more,false,null});
   Assert(publicWindows.SequenceEqual(new[]{4,8})&&result.GetType().GetField("Route",f).GetValue(result)!=null,
    "Public and configured waves were not interleaved");
-  var finished=select.Invoke(null,new object[]{plan,probe,null,null,null,CancellationToken.None,null,history,null,false});
+  var finished=select.Invoke(null,new object[]{plan,probe,null,null,null,CancellationToken.None,null,history,null,false,null});
   var progress=finished.GetType().GetField("Progress",f).GetValue(finished);
   Assert(visits.Count==11&&(int)progress.GetType().GetField("Checked",f).GetValue(progress)==11,
    "Resuming after apply failure repeated old routes or reset the progress counter");
@@ -174,11 +178,11 @@ class ProxyFailureChecks {
     attempt.ThrowIfCancellationRequested();
     return "stalled";
    });
-   var chosen=select.Invoke(null,new object[]{smallPlan,quick,null,null,null,limit.Token,null,earlyHistory,null,false});
+   var chosen=select.Invoke(null,new object[]{smallPlan,quick,null,null,null,limit.Token,null,earlyHistory,null,false,null});
    var remaining=(IList)chosen.GetType().GetField("Remaining",f).GetValue(chosen);
    Assert(ReferenceEquals(chosen.GetType().GetField("Route",f).GetValue(chosen),reserve)&&peerStopped&&
     remaining.Count==1&&ReferenceEquals(remaining[0],custom),"A stalled peer withheld a verified route or got lost");
-   var resumed=select.Invoke(null,new object[]{remaining,makeProbe((_,attempt)=>null),null,null,null,limit.Token,null,earlyHistory,null,false});
+   var resumed=select.Invoke(null,new object[]{remaining,makeProbe((_,attempt)=>null),null,null,null,limit.Token,null,earlyHistory,null,false,null});
    Assert(ReferenceEquals(resumed.GetType().GetField("Route",f).GetValue(resumed),custom),
     "An interrupted peer was remembered as a completed check after application failed");
   }
@@ -577,7 +581,7 @@ class ProxyFailureChecks {
    typeof(Func<,,>).MakeGenericType(route,typeof(CancellationToken),typeof(string)),
    Expression.Invoke(Expression.Constant(behavior),Expression.Convert(parameter,typeof(object))),parameter,attemptToken).Compile();
   Func<IList,Func<object,string>,Func<string>,Delegate,object> choose=(routes,verifyRoute,publicSearch,combinations)=>
-   select.Invoke(null,new object[]{routes,probe(verifyRoute),publicSearch,null,combinations,CancellationToken.None,null,null,null,false});
+   select.Invoke(null,new object[]{routes,probe(verifyRoute),publicSearch,null,combinations,CancellationToken.None,null,null,null,false,null});
   var plan=(IList)candidates.Invoke(null,new object[]{"Antigravity",null,true,"http://127.0.0.1:1234","dns.dagami.ru",true,null});
   const string reserve="https://reserve.example:443";
   var withReserve=(IList)candidates.Invoke(null,new object[]{"Antigravity",null,false,"http://127.0.0.1:1234","dns.dagami.ru",true,reserve});
@@ -587,11 +591,11 @@ class ProxyFailureChecks {
   priorities.SetValue(remembered,0);priorities.SetValue(configuredReserve,1);
   var selectedField=assembly.GetType("DevProxyApp.AiRouteSelection").GetField("Route",fields);
   var attempted=new List<object>();
-  var preferredResult=select.Invoke(null,new object[]{withReserve,probe(item=>{lock(attempted)attempted.Add(item);return null;}),null,null,null,CancellationToken.None,priorities,null,null,false});
+  var preferredResult=select.Invoke(null,new object[]{withReserve,probe(item=>{lock(attempted)attempted.Add(item);return null;}),null,null,null,CancellationToken.None,priorities,null,null,false,null});
   Assert(ReferenceEquals(selectedField.GetValue(preferredResult),remembered)&&attempted.Contains(configuredReserve)&&attempted.Count<=4,
    "The prior route should win while the same wave also checks a different upstream");
   attempted.Clear();
-  var reserveResult=select.Invoke(null,new object[]{withReserve,probe(item=>{lock(attempted)attempted.Add(item);return ReferenceEquals(item,remembered)?"timed out":null;}),null,null,null,CancellationToken.None,priorities,null,null,false});
+  var reserveResult=select.Invoke(null,new object[]{withReserve,probe(item=>{lock(attempted)attempted.Add(item);return ReferenceEquals(item,remembered)?"timed out":null;}),null,null,null,CancellationToken.None,priorities,null,null,false,null});
   Assert(ReferenceEquals(selectedField.GetValue(reserveResult),configuredReserve)&&attempted.Contains(remembered)&&attempted.Count<=4,
    "A configured HTTPS reserve was skipped after the previous route failed");
   var stage=chooser.GetMethod("Stage",flags);
@@ -853,7 +857,201 @@ class ProxyFailureChecks {
    Assert(worker.Join(5000)&&failure==null,"SOCKS HTTP fixture failed: "+failure);Assert(received.StartsWith("GET /hello?q=1 HTTP/1.1")&&!received.Contains("should-not-leak")&&!received.Contains("Proxy-Authorization"),"SOCKS HTTP sent wrong request or leaked credentials");
   }}finally{server.Stop();worker.Join(1000);}
  }
- static int Main(){try {
+ static void CheckManualRouteRetries() {
+  const BindingFlags hidden=BindingFlags.Instance|BindingFlags.Static|BindingFlags.NonPublic;
+  var assembly=typeof(LocalProxyBridge).Assembly;
+  var routeType=assembly.GetType("DevProxyApp.AiRoute");
+  var rules=assembly.GetType("DevProxyApp.AiRouteExclusions");
+  var rejected=Activator.CreateInstance(rules,true);
+  Func<string,string,object> route=(proxy,dns)=>Activator.CreateInstance(routeType,hidden,null,new object[]{"fixture",proxy,dns,false},null);
+  var original=route("http://user:old@proxy.fixture.invalid:8080","dns.dagami.ru");
+  var alternateDns=route("http://user:old@proxy.fixture.invalid:8080","dns.geohide.ru");
+  var otherProxy=route("http://other.fixture.invalid:8080","DAGAMI.RU.");
+  var disguised=route("socks5://PROXY.fixture.invalid:8080","dns.geohide.ru");
+  var allow=rules.GetMethod("Allows",hidden);
+  var reject=rules.GetMethod("Reject",hidden);
+  var matches=rules.GetMethod("MatchesRetry",hidden);
+  reject.Invoke(rejected,new[]{original,(object)true});
+  Assert(!(bool)allow.Invoke(rejected,new[]{original})&&(bool)allow.Invoke(rejected,new[]{alternateDns}),
+   "DNS veto did not isolate one route");
+  Assert((bool)matches.Invoke(null,new[]{alternateDns,original,(object)true})&&
+   !(bool)matches.Invoke(null,new[]{otherProxy,original,(object)true}),"DNS retry switched upstream");
+  Assert((bool)matches.Invoke(null,new[]{otherProxy,original,(object)false})&&
+   !(bool)matches.Invoke(null,new[]{disguised,original,(object)false}),"Proxy retry lost DNS or reused the same endpoint");
+  reject.Invoke(rejected,new[]{original,(object)false});
+  Assert(!(bool)allow.Invoke(rejected,new[]{disguised})&&(bool)allow.Invoke(rejected,new[]{otherProxy}),
+   "Proxy veto did not cover other protocols or affected an unrelated endpoint");
+  Assert((bool)allow.Invoke(Activator.CreateInstance(rules,true),new[]{original}),"Veto leaked to a different session");
+  var chooser=assembly.GetType("DevProxyApp.AutomaticAiRoute");
+  var selection=chooser.GetMethod("Select",hidden);
+  var list=(IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(routeType));
+  list.Add(disguised);
+  var probeType=typeof(Func<,,>).MakeGenericType(routeType,typeof(CancellationToken),typeof(string));
+  var arguments=new[]{Expression.Parameter(routeType),Expression.Parameter(typeof(CancellationToken))};
+  var probe=Expression.Lambda(probeType,Expression.Constant(null,typeof(string)),arguments).Compile();
+  var predicate=Delegate.CreateDelegate(typeof(Predicate<>).MakeGenericType(routeType),rejected,allow);
+  var pick=(Func<string>)(()=> "http://proxy.fixture.invalid:8080");
+  var result=selection.Invoke(null,new object[]{list,probe,pick,null,null,CancellationToken.None,null,null,null,false,predicate});
+  Assert(result.GetType().GetField("Route",hidden).GetValue(result)==null,"Public or configured route bypassed the veto");
+
+  var runtime=assembly.GetType("DevProxyApp.ApplicationRuntime");
+  var discovery=(Array)runtime.GetMethod("LocalProxyCandidates",hidden).Invoke(null,
+   new object[]{new ConfigManager(),new HashSet<int>{10808}});
+  Assert(discovery.Length>0,"No preset ports remained for local discovery");
+  foreach(var candidate in discovery) {
+   var selected=candidate.GetType().GetField("Route",hidden).GetValue(candidate);
+   var endpoint=new Uri((string)routeType.GetField("Proxy",hidden).GetValue(selected));
+   Assert(endpoint.IsLoopback&&endpoint.Port!=10808,"Discovery included a remote endpoint or Dagami's own port");
+  }
+
+  var request=new SystemDnsRequest{JobId=Guid.NewGuid().ToString("N"),Operation="SwitchUpstream",
+   ExpectedDnsState=Guid.NewGuid().ToString("N"),ExpectedUpstreamSpec="dns.dagami.ru",CustomUpstreamSpec="dns.geohide.ru"};
+  SystemDnsManager.Validate(request);
+  var state=new Dictionary<string,object>{{"Id",request.ExpectedDnsState},{"Status","Applied"},{"EncryptedStub",true},
+   {"ChangeAdapters",false},{"UseNrpt",true}};
+  var settings=new Dictionary<string,object>{{"Spec",request.ExpectedUpstreamSpec}};
+  var canSwitch=typeof(SystemDnsManager).GetMethod("CanSwitchOwnedUpstream",hidden);
+  Assert((bool)canSwitch.Invoke(null,new object[]{request,state,settings}),"Owned scoped DNS could not be switched");
+  settings["Spec"]="dns.fixture.invalid";
+  Assert(!(bool)canSwitch.Invoke(null,new object[]{request,state,settings}),"Changed DNS was accepted for replacement");
+  settings["Spec"]=request.ExpectedUpstreamSpec;
+  state["ChangeAdapters"]=true;
+  Assert(!(bool)canSwitch.Invoke(null,new object[]{request,state,settings}),"Network-wide DNS was accepted for replacement");
+ }
+
+ static void CheckClosedClientHalfClose() {
+  using(var client=new TcpClient())
+  using(var stream=new MemoryStream()) {
+   client.Close();
+   LocalProxyBridge.CompleteWrite(stream,client);
+   Assert(true,"Completing a write after disposal must not throw");
+  }
+ }
+
+ static void CheckLiveRouteHandoff() {
+  var origin=new TcpListener(IPAddress.Loopback,0);
+  origin.Start();
+  using(var first=new LocalProxyBridge())
+  using(var next=new LocalProxyBridge()) {
+   try {
+    Assert(first.Start(0,"direct")&&next.Start(0,"direct"),"Fixture bridges failed to start");
+    int port=first.BoundPort;
+    string target="127.0.0.1:"+((IPEndPoint)origin.LocalEndpoint).Port;
+    using(var oldClient=new TcpClient("127.0.0.1",port)) {
+     var oldStream=oldClient.GetStream();
+     oldStream.ReadTimeout=3000;
+     WriteFixture(oldStream,"CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n");
+     Assert(Header(oldStream).StartsWith("HTTP/1.1 200"),"Initial tunnel could not be established");
+     using(var oldPeer=origin.AcceptTcpClient()) {
+      var method=typeof(LocalProxyBridge).GetMethod("SwitchConnectionsTo",BindingFlags.NonPublic|BindingFlags.Instance);
+      bool persisted=false;
+      var save=(Action)(()=>persisted=true);
+      Assert((bool)method.Invoke(first,new object[]{next,save})&&persisted&&first.BoundPort==port,
+       "Swapping the route changed the published port or skipped persistence");
+      WriteFixture(oldPeer.GetStream(),"A");
+      Assert(oldStream.ReadByte()=='A',"An already established tunnel was closed by the swap");
+      using(var newClient=new TcpClient("127.0.0.1",port)) {
+       var stream=newClient.GetStream();
+       stream.ReadTimeout=3000;
+       WriteFixture(stream,"CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n");
+       Assert(Header(stream).StartsWith("HTTP/1.1 200")&&next.EstablishedTunnels==1,
+        "A new tunnel did not reach the replacement bridge through the existing port");
+      }
+      const BindingFlags hidden=BindingFlags.NonPublic|BindingFlags.Instance;
+      var type=typeof(LocalProxyBridge);
+      using(var rejected=new LocalProxyBridge()) {
+       Assert(rejected.Start(0,"direct")&&(bool)method.Invoke(first,new object[]{rejected,(Action)(()=>{})}),
+        "The next system route could not be staged");
+       type.GetMethod("RestoreConnectionsAfterFailedSwitch",hidden).Invoke(first,new object[]{rejected,next});
+       Assert(type.GetProperty("CurrentRoute",hidden).GetValue(first,null)==next&&first.BoundPort==port,
+        "Rollback did not restore the prior worker on the published port");
+       using(var reverted=new TcpClient("127.0.0.1",port)) {
+        var stream=reverted.GetStream();
+        stream.ReadTimeout=3000;
+        WriteFixture(stream,"CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n");
+        Assert(Header(stream).StartsWith("HTTP/1.1 200")&&next.EstablishedTunnels==2&&rejected.EstablishedTunnels==0,
+         "A connection after rollback did not use the previous route");
+       }
+      }
+      type.GetMethod("TrackConnection",hidden).Invoke(first,new object[]{oldClient});
+      type.GetMethod("TrackModelTunnel",hidden).Invoke(first,
+       new object[]{new Uri("https://daily-cloudcode-pa.googleapis.com"),42,oldClient,oldPeer});
+      var close=type.GetMethod("CloseRejectedModelTunnels",hidden);
+      close.Invoke(first,new object[]{new HashSet<int>{91}});
+      WriteFixture(oldPeer.GetStream(),"B");
+      Assert(oldStream.ReadByte()=='B',"A model tunnel was closed for the wrong process");
+      close.Invoke(first,new object[]{new HashSet<int>{42}});
+      bool closed=false;
+      try{oldStream.WriteByte((byte)'C');}
+      catch(ObjectDisposedException){closed=true;}
+      catch(IOException){closed=true;}
+      Assert(closed,"The rejected model tunnel was not closed");
+     }
+    }
+   } finally {origin.Stop();}
+  }
+ }
+
+ static void CheckIndependentRouteSelection() {
+  const BindingFlags hidden=BindingFlags.Instance|BindingFlags.Static|BindingFlags.NonPublic;
+  var assembly=typeof(LocalProxyBridge).Assembly;
+  var chooser=assembly.GetType("DevProxyApp.AutomaticAiRoute");
+  var duration=chooser.GetMethod("SearchDuration",hidden);
+  Assert((int)duration.Invoke(null,new object[]{0,false})==60000&&
+   (int)duration.Invoke(null,new object[]{1,false})==120000&&
+   (int)duration.Invoke(null,new object[]{2,false})==Timeout.Infinite&&
+   (int)duration.Invoke(null,new object[]{2,true})>0,"Search presets lost their timeout policy");
+  var routeType=assembly.GetType("DevProxyApp.AiRoute");
+  var combined=Activator.CreateInstance(routeType,hidden,null,
+   new object[]{"fixture","http://127.0.0.1:8080","dns.fixture.invalid",false},null);
+  var plan=(IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(routeType));
+  plan.Add(combined);
+  chooser.GetMethod("IncludeIndependentRoutes",hidden).Invoke(null,new object[]{plan,combined});
+  Assert(plan.Count==3,"Combined route is missing an independent candidate");
+  var select=chooser.GetMethod("Select",hidden);
+  var probeType=typeof(Func<,,>).MakeGenericType(routeType,typeof(CancellationToken),typeof(string));
+  var arguments=new[]{Expression.Parameter(routeType),Expression.Parameter(typeof(CancellationToken))};
+  foreach(int winner in new[]{1,2}) {
+   var find=(Func<object,string>)(item=>ReferenceEquals(item,plan[winner])?null:"fixture route failed");
+   var probe=Expression.Lambda(probeType,Expression.Invoke(Expression.Constant(find),Expression.Convert(arguments[0],typeof(object))),arguments).Compile();
+   var result=select.Invoke(null,new object[]{plan,probe,null,null,null,CancellationToken.None,null,null,null,false,null});
+   Assert(ReferenceEquals(result.GetType().GetField("Route",hidden).GetValue(result),plan[winner]),
+    "Failure of one component prevented selection of the other");
+  }
+ }
+
+ static void CheckPublicCatalogueRecovery() {
+  const BindingFlags hidden=BindingFlags.Instance|BindingFlags.NonPublic;
+  var type=typeof(LocalProxyBridge).Assembly.GetType("DevProxyApp.PublicCandidateCache");
+  var cache=Activator.CreateInstance(type,true);
+  var load=type.GetMethod("Load",hidden);
+  Func<IList<Uri>> available=()=>new[]{new Uri("http://192.0.2.1:8080")};
+  Func<IList<Uri>> offline=()=>{throw new IOException("fixture DNS unavailable");};
+  load.Invoke(cache,new object[]{available,CancellationToken.None});
+  var reused=(IList<Uri>)load.Invoke(cache,new object[]{offline,CancellationToken.None});
+  Assert(reused.Count==1&&reused[0].Host=="192.0.2.1","A temporary catalogue failure lost the previous candidates");
+  using(var cancel=new CancellationTokenSource()) {
+   cancel.Cancel();
+   try {
+    load.Invoke(cache,new object[]{offline,cancel.Token});
+    throw new Exception("Cancellation was ignored when the catalogue was unavailable");
+   } catch(TargetInvocationException error) {
+    Assert(error.InnerException is OperationCanceledException,"Cache fallback swallowed cancellation");
+   }
+  }
+ }
+
+ static int Main(string[] args){try {
+  CheckPublicCatalogueRecovery();
+  CheckIndependentRouteSelection();
+  CheckClosedClientHalfClose();
+  if(args.Contains("--auto-recovery")){
+   CheckLiveRouteHandoff();
+   Console.WriteLine("PASS "+checks+" live route handoff checks");
+   return 0;
+  }
+  CheckManualRouteRetries();
+  if(args.Contains("--route-retries")){Console.WriteLine("PASS "+checks+" route retry, discovery and DNS ownership checks");return 0;}
   CheckAntigravityModelFeedback();
   CheckAutomaticAiRoutes();
   CheckPublicProxyScan();

@@ -88,6 +88,7 @@ func help() {
 	fmt.Println(`Запуск без параметров открывает меню.
   --state-dir ПАПКА [КОМАНДА]  отдельный каталог профилей
   status [--json] | check СЕРВИС
+  compare СЕРВИС [ID ...]       системный маршрут и до трёх сохранённых профилей
   apps [--json] | app add ПУТЬ [ИМЯ] | run APP_ID [-- АРГУМЕНТЫ]
   profiles | proxy set [ИМЯ] | proxy select ID | proxy paid | activate
   bridge                         локальный HTTP-мост до Ctrl+C
@@ -122,7 +123,7 @@ func (t terminal) command(args []string) error {
 	}
 	changes := command == "proxy" || command == "activate" || command == "app" ||
 		command == "recover" || command == "dns" && len(args) > 1 && args[1] != "status"
-	if changes || command == "check" || command == "bridge" || command == "run" {
+	if changes || command == "check" || command == "compare" || command == "bridge" || command == "run" {
 		if err := t.required(); err != nil {
 			return err
 		}
@@ -241,6 +242,19 @@ func (t terminal) command(args []string) error {
 			return usage("check Gemini|Antigravity|Codex|Claude|Cursor")
 		}
 		return t.check(ctx, c, args[1])
+	case "compare":
+		if len(args) < 2 || len(args) > 2+portable.MaxComparisonProfiles {
+			return usage("compare Gemini|Antigravity|Codex|Claude|Cursor [ID ...]")
+		}
+		results, err := c.CompareRoutes(ctx, strings.ToLower(args[1]), args[2:])
+		if err != nil {
+			return err
+		}
+		for _, result := range results {
+			fmt.Print(result.Report(), "\n")
+		}
+		fmt.Println("Вход и работу модели проверьте в самом сервисе.")
+		return nil
 	case "dns":
 		return t.dns(ctx, c, args)
 	default:
@@ -430,7 +444,11 @@ func (t terminal) bridge(ctx context.Context, c *portable.Controller) error {
 			return nil
 		case <-tick.C:
 			s := b.Stats()
-			fmt.Fprintf(os.Stderr, "[МОСТ] активно: %d · подключений: %d · исходящих соединений: %d\n", s.Active, s.Accepted, s.Outbound)
+			fmt.Fprintf(os.Stderr, "[МОСТ] активно: %d · подключений: %d · исходящих соединений: %d", s.Active, s.Accepted, s.Outbound)
+			if s.Paid != nil {
+				fmt.Fprintf(os.Stderr, " · платный маршрут ↑ %d Б ↓ %d Б", s.Paid.Sent, s.Paid.Received)
+			}
+			fmt.Fprintln(os.Stderr)
 		}
 	}
 }

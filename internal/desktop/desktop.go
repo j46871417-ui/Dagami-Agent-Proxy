@@ -129,6 +129,8 @@ func (d *desktop) render() {
 		}
 		d.page = "apps"
 		d.apps(snapshot)
+	case "support":
+		d.support()
 	case "journal":
 		var lines []string
 		for _, entry := range snapshot.Events {
@@ -139,6 +141,26 @@ func (d *desktop) render() {
 		d.page = "apps"
 		d.apps(snapshot)
 	}
+}
+
+func (d *desktop) support() {
+	open := func(label, url string) button {
+		return action(label, func() {
+			if err := openExternalURL(url); err != nil {
+				d.report(label, "Откройте адрес в браузере: "+url)
+			}
+		})
+	}
+	d.showPage(view{
+		title:  "Поддержать Dagami",
+		detail: "Если Dagami вам помогает, поддержите разработку донатом, расскажите о проекте или поделитесь результатом проверки в чате.",
+		actions: []button{
+			open("CloudTips", "https://pay.cloudtips.ru/p/671fda86"),
+			open("Канал Telegram", "https://t.me/dagamivibe"),
+			open("Чат и техподдержка", "https://t.me/dagamvi/2140"),
+			action("Назад", func() { d.page = "apps"; d.render() }),
+		},
+	})
 }
 
 func (d *desktop) run(label string, operation func() (string, error)) {
@@ -184,10 +206,13 @@ func (d *desktop) apps(snapshot portable.Snapshot) {
 		status := "Готово"
 		if app.Path == "" {
 			status = "Нужен путь"
-		} else if app.Console {
-			status = "CLI"
 		} else if session, ok := sessions[app.ID]; ok {
 			status = fmt.Sprintf("Запущено · PID %d", session.PID)
+			if session.Paid != nil {
+				status += fmt.Sprintf(" · платный маршрут ↑ %d Б ↓ %d Б", session.Paid.Sent, session.Paid.Received)
+			}
+		} else if app.Console {
+			status = "CLI"
 		}
 		v.items = append(v.items, app.Name+"  ·  "+status)
 		v.itemIDs = append(v.itemIDs, app.ID)
@@ -224,6 +249,10 @@ func (d *desktop) apps(snapshot portable.Snapshot) {
 		withApp("Изменить путь", d.appEditor),
 		action("Добавить", func() { d.appEditor(portable.App{}) }),
 		action("Обновить", d.render),
+		action("Поддержать Dagami", func() {
+			d.page = "support"
+			d.render()
+		}),
 	}
 	if snapshot.OS == "linux" || snapshot.OS == "darwin" {
 		v.actions = append(v.actions,
@@ -326,7 +355,7 @@ func (d *desktop) managedPair() {
 	d.showPage(view{title: "Прокси Dagami по ключу", detail: "Само приложение работает без ключа. Для прокси Dagami получите ключ через /key. Адрес шлюза определяется автоматически.",
 		fields: []field{{label: "Ключ из Telegram"}}, actions: []button{
 			action("Получить ключ", func() {
-				if err := openTelegram(managed.BotKeyURL); err != nil {
+				if err := openExternalURL(managed.BotKeyURL); err != nil {
 					d.report("Ключ Dagami", managed.BotKeyURL)
 				}
 			}),
@@ -409,7 +438,7 @@ func (d *desktop) managedPairStatus(address string, start bool) (string, string)
 		detail = "Подтвердите устройство с окончанием кода " + result.Code[len(result.Code)-6:] + " в Telegram и повторите проверку."
 	}
 	if d.ctx.Err() == nil {
-		if err := openTelegram(link); err != nil {
+		if err := openExternalURL(link); err != nil {
 			return "Скопируйте ссылку и откройте её в браузере.", link
 		}
 	}
@@ -418,7 +447,7 @@ func (d *desktop) managedPairStatus(address string, start bool) (string, string)
 
 func (d *desktop) probe() {
 	ids := []string{"antigravity", "gemini", "cursor", "codex", "claude"}
-	d.showPage(view{title: "Проверка общего маршрута", detail: "Выберите сервис для тестового запроса через активный профиль.", items: []string{"Antigravity", "Gemini", "Cursor", "Codex", "Claude"},
+	d.showPage(view{title: "Проверка общего маршрута", detail: "Выберите сервис, чтобы проверить активный профиль или сравнить его с системным маршрутом.", items: []string{"Antigravity", "Gemini", "Cursor", "Codex", "Claude"},
 		actions: []button{{"Проверить", func(i int, _ []string) {
 			if i < 0 || i >= len(ids) {
 				return
@@ -428,10 +457,22 @@ func (d *desktop) probe() {
 				var report strings.Builder
 				for _, result := range results {
 					if result.Error != "" {
-						fmt.Fprintf(&report, "%s  ·  %s\n", result.Host, result.Error)
+						fmt.Fprintf(&report, "%s  ·  %s  ·  %d мс\n", result.Host, result.Error, result.MS)
 					} else {
 						fmt.Fprintf(&report, "%s  ·  HTTP %d  ·  %d мс\n", result.Host, result.Status, result.MS)
 					}
+				}
+				return report.String(), err
+			})
+		}}, {"Сравнить", func(i int, _ []string) {
+			if i < 0 || i >= len(ids) {
+				return
+			}
+			d.run("Сравнение маршрутов", func() (string, error) {
+				results, err := d.controller.CompareRoutes(d.ctx, ids[i], nil)
+				var report strings.Builder
+				for _, result := range results {
+					report.WriteString(result.Report() + "\n")
 				}
 				return report.String(), err
 			})

@@ -143,7 +143,7 @@ func routeForProfile(p Profile) (*Bridge, error) {
 	if err != nil {
 		return nil, err
 	}
-	route := &Bridge{upstream: endpoint, proof: func(target string) (string, error) {
+	route := &Bridge{upstream: endpoint, paid: p.Paid, proof: func(target string) (string, error) {
 		if p.Paid {
 			return managed.SignPaid(key, endpoint.Host, "CONNECT", target)
 		}

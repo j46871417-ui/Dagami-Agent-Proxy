@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func openTelegram(link string) error {
+func openExternalURL(link string) error {
 	program := "xdg-open"
 	if runtime.GOOS == "darwin" {
 		program = "/usr/bin/open"

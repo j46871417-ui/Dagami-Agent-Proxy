@@ -468,9 +468,10 @@ namespace DevProxyApp {
    return Scan(candidates,(int)(batch%(uint)groups)*BatchSize,verify,progress,token);
   }
 
-  internal static PublicProxyScan Find(bool requireGemini,IProgress<PublicProxyScan> progress,CancellationToken token) {
+  internal static PublicProxyScan Find(bool requireGemini,IProgress<PublicProxyScan> progress,CancellationToken token,Predicate<Uri> allowed=null) {
    string[] hosts=requireGemini?new[]{GeminiHost}:OtherHosts;
    return ScanManualBatch(candidate=>{
+    if(allowed!=null&&!allowed(candidate))return PublicProxyProbe.AlreadyChecked;
     var failures=new List<string>(hosts.Length);
     bool responded=false;
     foreach(string host in hosts) {

@@ -25,7 +25,9 @@ namespace DevProxyApp {
    }
   }
 
-  internal string SearchKey {
+  internal string SearchKey { get {return UpstreamKey+"\n"+DnsKey;} }
+
+  internal string DnsKey {
    get {
     string dns=(Dns??"").Trim().TrimEnd('.');
     string provider=DnsProviders.MatchBuiltInProvider(dns);
@@ -33,7 +35,7 @@ namespace DevProxyApp {
     if(provider!=null)dns="builtin:"+provider;
     else if(Uri.TryCreate(dns,UriKind.Absolute,out address))dns=address.AbsoluteUri;
     else dns=dns.ToLowerInvariant();
-    return UpstreamKey+"\n"+dns;
+    return dns;
    }
   }
 
@@ -43,6 +45,47 @@ namespace DevProxyApp {
    return Dns!=null&&(Proxy==null&&other.Proxy=="direct"||Proxy=="direct"&&other.Proxy==null);
   }
 
+ }
+
+ // This record lives with the launcher, so the user's veto lasts for one session.
+ internal sealed class AiRouteExclusions {
+  readonly object sync=new object();
+  readonly HashSet<string> proxies=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+  readonly HashSet<string> dnsRoutes=new HashSet<string>(StringComparer.Ordinal);
+
+  internal static string ProxyKey(AiRoute route) {
+   Uri endpoint;
+   if(!UpstreamProxyDiagnostics.TryParse(route.Proxy,out endpoint))return route.UpstreamKey;
+   string host=endpoint.IdnHost.Trim('[',']').TrimEnd('.');
+   IPAddress address;
+   if(IPAddress.TryParse(host,out address))host=(address.IsIPv4MappedToIPv6?address.MapToIPv4():address).ToString();
+   if(string.Equals(host,"localhost",StringComparison.OrdinalIgnoreCase))host="127.0.0.1";
+   return host+"\n"+endpoint.Port;
+  }
+
+  static string DnsRouteKey(AiRoute route) {return ProxyKey(route).ToLowerInvariant()+"\n"+route.DnsKey;}
+
+  internal void Reject(AiRoute route,bool changeDns) {
+   lock(sync) {
+    if(changeDns)dnsRoutes.Add(DnsRouteKey(route));
+    else if(route.UpstreamKey!="direct")proxies.Add(ProxyKey(route));
+   }
+  }
+
+  internal bool AllowsProxy(AiRoute route) {
+   lock(sync)return !proxies.Contains(ProxyKey(route));
+  }
+
+  internal bool Allows(AiRoute route) {
+   lock(sync)return !proxies.Contains(ProxyKey(route))&&!dnsRoutes.Contains(DnsRouteKey(route));
+  }
+
+  internal static bool MatchesRetry(AiRoute route,AiRoute previous,bool changeDns) {
+   if(previous==null)return true;
+   if(changeDns)return route.UpstreamKey==previous.UpstreamKey&&route.Dns!=null&&route.DnsKey!=previous.DnsKey;
+   return route.UpstreamKey!="direct"&&route.DnsKey==previous.DnsKey&&
+    !StringComparer.OrdinalIgnoreCase.Equals(ProxyKey(route),ProxyKey(previous));
+  }
  }
 
  internal enum AiRouteSearchStage {
@@ -151,15 +194,39 @@ namespace DevProxyApp {
   internal string Summary {get {return "Маршруты · проверено "+Checked+"/"+Total+" · прошли "+Passed+" · не прошли "+(Checked-Passed);}}
  }
 
+ internal sealed class PublicCandidateCache {
+  readonly object sync=new object();
+  Uri[] lastGood=new Uri[0];
+
+  internal IList<Uri> Load(Func<IList<Uri>> download,CancellationToken token) {
+   try {
+    var candidates=download();
+    token.ThrowIfCancellationRequested();
+    if(candidates.Count>0)lock(sync)lastGood=candidates.ToArray();
+    return candidates;
+   } catch(IOException) {
+    token.ThrowIfCancellationRequested();
+    lock(sync) {
+     if(lastGood.Length==0)throw;
+     Logger.Trace("[Public proxy] Каталог недоступен. Повторно проверяем адреса из памяти.");
+     return lastGood;
+    }
+   }
+  }
+ }
+
  internal sealed class AutomaticPublicRoutes {
+  static readonly PublicCandidateCache cache=new PublicCandidateCache();
   const int StandardCandidates=32, ExtendedCandidates=128;
   static int nextOffset;
   readonly int maxCandidates;
   readonly bool extended;
+  readonly Predicate<Uri> allowed;
   PublicProxySearch search;
 
-  internal AutomaticPublicRoutes(bool extended=false) {
+  internal AutomaticPublicRoutes(bool extended=false,Predicate<Uri> allowed=null) {
    this.extended=extended;
+   this.allowed=allowed;
    maxCandidates=extended?ExtendedCandidates:StandardCandidates;
   }
 
@@ -188,9 +255,12 @@ namespace DevProxyApp {
    token.ThrowIfCancellationRequested();
    if(search==null) {
     if(history!=null)history.SetStage(AiRouteSearchStage.PublicCatalog);
+    Logger.Trace("[Auto AI route] Загрузка каталога публичных прокси");
     if(progress!=null)progress.Report("Загружаем список публичных прокси…");
     try {
-     var candidates=PublicProxyCandidates.LoadCandidates(token);
+     var candidates=cache.Load(()=>PublicProxyCandidates.LoadCandidates(token),token);
+     if(allowed!=null)candidates=candidates.Where(uri=>allowed(uri)).ToList();
+     if(candidates.Count==0){unavailable=true;return null;}
      int offset=Interlocked.Add(ref nextOffset,maxCandidates);
      search=new PublicProxySearch(CandidateWindow(candidates,maxCandidates,unchecked((uint)(offset-maxCandidates))));
     }
@@ -209,6 +279,16 @@ namespace DevProxyApp {
   }
  }
 
+ internal sealed class RouteComparisonResult {
+  internal readonly string Name, Failure;
+  internal readonly long Milliseconds;
+  internal RouteComparisonResult(string name,string failure,long milliseconds) {
+   Name=name;Failure=failure;Milliseconds=milliseconds;
+  }
+  internal string Report {get{return Name+" · "+Milliseconds+" мс · "+
+   (Failure==null?"контрольные HTTPS-проверки пройдены":BugReports.Clean(Failure));}}
+ }
+
  internal static class AutomaticAiRoute {
   internal static readonly string[] Services={"Gemini","Antigravity","Codex","Claude","Cursor"};
   internal const int SearchTimeout=60000;
@@ -216,12 +296,21 @@ namespace DevProxyApp {
   internal const int BackgroundSearchTimeout=25000;
   const int RouteProbeTimeout=12000, ExtendedRouteProbeTimeout=20000;
 
+  internal static int SearchDuration(int selection,bool background) {
+   if(background)return BackgroundSearchTimeout;
+   switch(selection) {
+    case 1:return ExtendedSearchTimeout;
+    case 2:return Timeout.Infinite;
+    default:return SearchTimeout;
+   }
+  }
+
   internal static string ProbeWithinBudget(Func<CancellationToken,string> probe,CancellationToken token,bool extended) {
    return ProbeWithDeadline(probe,token,extended?ExtendedRouteProbeTimeout:RouteProbeTimeout);
   }
 
   internal static string CheckSavedAntigravityRoute(AiRoute route,CancellationToken token) {
-   return ProbeWithDeadline(attempt=>ProbeAntigravity(route,new HashSet<IPAddress>(),attempt),token,3000);
+   return ProbeWithinBudget(attempt=>ProbeAntigravity(route,new HashSet<IPAddress>(),attempt),token,false);
   }
 
   static string ProbeWithDeadline(Func<CancellationToken,string> probe,CancellationToken token,int milliseconds) {
@@ -265,6 +354,10 @@ namespace DevProxyApp {
     url.Scheme=="https"&&url.IsDefaultPort&&url.UserInfo.Length==0&&url.IdnHost=="accounts.google.com";
   }
 
+  internal static string WindowsService(string service) {
+   return service=="Codex"?"Codex и ChatGPT":service;
+  }
+
   static Check[] Checks(string service) {
    switch(service) {
     case "Gemini": return new[]{
@@ -279,6 +372,9 @@ namespace DevProxyApp {
      new Check("www.googleapis.com","/oauth2/v2/userinfo",status=>status==401)
     }.Concat(AntigravityApiChecks).ToArray();
     case "Codex": return new[]{new Check("api.openai.com","/v1/models",status=>status==401)};
+    case "Codex и ChatGPT": return Checks("Codex").Concat(new[]{
+     new Check("chatgpt.com","/robots.txt",status=>status==200)
+    }).ToArray();
     case "Claude": return new[]{new Check("api.anthropic.com","/v1/models",status=>status==401,null,"anthropic-version: 2023-06-01\r\n")};
     case "Cursor": return new[]{new Check("api2.cursor.sh","/",ApiAvailable)};
     default: throw new ArgumentException("Выберите ИИ-сервис для проверки.");
@@ -306,7 +402,10 @@ namespace DevProxyApp {
    }
    if(current!=null&&(!current.PublicProxy||allowPublic)&&
       (!ManagedAccess.IsProfile(current.Proxy)||hasKey)&&
-      (current.Proxy!=null||current.Dns!=null))add(current);
+      (current.Proxy!=null||current.Dns!=null)) {
+    add(current);
+    IncludeIndependentRoutes(routes,current);
+   }
    if(custom!=null&&custom!="direct")add(new AiRoute("Свой прокси",custom,null));
     if(httpsReserve!=null)add(new AiRoute("Резервный HTTPS-прокси",httpsReserve,null));
    foreach(var route in CombinedRoutes(routes.Where(route=>Stage(route)==1),routes.Where(route=>Stage(route)==0)).ToArray())
@@ -354,6 +453,15 @@ namespace DevProxyApp {
    routes.RemoveAll(route=>route.Proxy==profile.Proxy||
     upstream!="direct"&&route.UpstreamKey==upstream);
    routes.Add(selected);
+   IncludeIndependentRoutes(routes,selected);
+  }
+
+  internal static void IncludeIndependentRoutes(List<AiRoute> routes,AiRoute combined) {
+   if(combined.Dns==null||combined.UpstreamKey=="direct"||ManagedAccess.IsProfile(combined.Proxy))return;
+   var proxy=new AiRoute(combined.Name+" · только прокси",combined.Proxy,null,combined.PublicProxy);
+   var dns=new AiRoute(combined.Name+" · только DNS",null,combined.Dns){ProfileDns=true};
+   if(!routes.Any(route=>route.SearchKey==proxy.SearchKey))routes.Add(proxy);
+   if(!routes.Any(route=>route.SearchKey==dns.SearchKey))routes.Add(dns);
   }
 
   static AiRoute ExternalRoute(ExternalConnectionProfile profile) {
@@ -374,7 +482,13 @@ namespace DevProxyApp {
 
   internal static IEnumerable<AiRoute> PreferredRoutes(AiRoute preferred,AiRoute current,string custom,string reserve,
    ExternalConnectionProfile profile=null,string mode="custom") {
-   if(profile!=null)yield return ExternalRoute(profile);
+   if(profile!=null) {
+    var selected=ExternalRoute(profile);
+    yield return selected;
+    var alternatives=new List<AiRoute>();
+    IncludeIndependentRoutes(alternatives,selected);
+    foreach(var route in alternatives)yield return route;
+   }
    if(preferred!=null)yield return preferred;
    if(current!=null)yield return current;
    if(custom!=null&&custom!="direct")yield return new AiRoute("Свой прокси",custom,null);
@@ -401,6 +515,43 @@ namespace DevProxyApp {
     if(!bridge.StartForProbe(route.Proxy??"direct",route.Dns,token,useProfileDns))return "временный мост не запустился";
     return VerifyRunning(bridge.BoundPort,service,ManagedAccess.IsProfile(route.Proxy),token);
    }
+  }
+
+  internal static AiRoute[] ComparisonRoutes(ConfigManager config) {
+   if(!string.IsNullOrEmpty(config.LastLoadError))throw new IOException(config.LastLoadError);
+   var routes=new List<AiRoute> {
+    new AiRoute("Системный маршрут / VPN","direct",null) {ProfileDns=false},
+    new AiRoute("Текущий профиль",config.EffectiveProxy,WindowsCli.AppDnsEnabled(config)?config.DnsHost:null,config.PublicProxySelected)
+   };
+   var external=config.ExternalProfileForDraft();
+   if(external!=null)
+    routes.Add(new AiRoute("Внешний профиль",external.Proxy,external.Dns) {ProfileDns=true});
+   var reserve=config.HttpsReserveFor(config.EffectiveProxy,config.PublicProxySelected);
+   if(reserve!=null)routes.Add(new AiRoute("HTTPS-резерв",reserve,null) {ProfileDns=false});
+   return routes.GroupBy(route=>route.SearchKey).Select(group=>group.First()).ToArray();
+  }
+
+  internal static string[] CompareRoutes(AiRoute[] routes,string service,CancellationToken token=default(CancellationToken)) {
+   return CompareCandidates(routes,service,token).Select(result=>result.Report).ToArray();
+  }
+
+  internal static RouteComparisonResult[] CompareCandidates(AiRoute[] routes,string service,CancellationToken token) {
+   DnsProviders.Initialize(null,false);
+   var reports=new RouteComparisonResult[routes.Length];
+   Parallel.For(0,routes.Length,new ParallelOptions{CancellationToken=token,MaxDegreeOfParallelism=4},index=>{
+    var route=routes[index];
+    var elapsed=Stopwatch.StartNew();
+    string failure;
+    try {
+     failure=ProbeWithinBudget(attempt=>service=="Antigravity"
+      ?ProbeAntigravity(route,new HashSet<IPAddress>(),attempt):Probe(route,service,attempt),token,true);
+    } catch(Exception error) {
+     token.ThrowIfCancellationRequested();
+     failure="проверка прервана ("+error.GetType().Name+")";
+    }
+    reports[index]=new RouteComparisonResult(route.Name,failure,elapsed.ElapsedMilliseconds);
+   });
+   return reports;
   }
 
   internal static PublicProxyProbe ProbePublic(Uri proxy,string service,CancellationToken token,bool extended=false) {
@@ -618,7 +769,7 @@ namespace DevProxyApp {
 
   internal static void SaveProfile(ConfigManager config,AiRoute route,string service=null) {
    config.ChangeConnection(settings=>{
-    bool profileDns=settings.UsesProfileDns(route.Proxy,route.Dns);
+    bool profileDns=route.ProfileDns??settings.UsesProfileDns(route.Proxy,route.Dns);
     if(route.Proxy!=null) {
      string custom=settings.SavedCustomProxy;
      settings.LastProxy=route.Proxy;
@@ -675,12 +826,12 @@ namespace DevProxyApp {
   internal static AiRouteSelection Select(IList<AiRoute> routes,Func<AiRoute,CancellationToken,string> probe,Func<string> findPublic,
    IProgress<AiRouteProgress> progress=null,Func<IEnumerable<AiRoute>> publicCombinations=null,
    CancellationToken token=default(CancellationToken),IEnumerable<AiRoute> preferred=null,
-   AiRouteSearchHistory history=null,Func<bool> publicRemaining=null,bool publicFirst=false) {
+   AiRouteSearchHistory history=null,Func<bool> publicRemaining=null,bool publicFirst=false,Predicate<AiRoute> allowed=null) {
    const int parallelism=4;
    var result=new AiRouteSelection();
    history=history??new AiRouteSearchHistory();
    var scheduled=new HashSet<string>(StringComparer.Ordinal);
-   var pending=routes.Where(route=>!history.HasProbed(route)&&scheduled.Add(route.SearchKey)).ToList();
+   var pending=routes.Where(route=>(allowed==null||allowed(route))&&!history.HasProbed(route)&&scheduled.Add(route.SearchKey)).ToList();
    var priority=new List<AiRoute>();
    if(preferred!=null)foreach(var route in preferred) {
     int index=route==null?-1:pending.FindIndex(candidate=>candidate.SearchKey==route.SearchKey);
@@ -708,13 +859,16 @@ namespace DevProxyApp {
       result.Report.Add("Публичный прокси — список адресов недоступен");
      }
      if(publicCombinations!=null) {
-      var extra=publicCombinations().Where(route=>!history.HasProbed(route)&&scheduled.Add(route.SearchKey)).ToList();
+      var extra=publicCombinations().Where(route=>(allowed==null||allowed(route))&&!history.HasProbed(route)&&scheduled.Add(route.SearchKey)).ToList();
       int direct=pending.FindIndex(route=>Stage(route)==3);
       pending.InsertRange(direct<0?pending.Count:direct,extra);
      }
      if(proxy!=null) {
-      result.Route=new AiRoute("Публичный прокси",proxy,null,true);
-      break;
+      var publicRoute=new AiRoute("Публичный прокси",proxy,null,true);
+      if(allowed==null||allowed(publicRoute)) {
+       result.Route=publicRoute;
+       break;
+      }
      }
     }
     pending.RemoveAll(history.HasProbed);

@@ -13,6 +13,7 @@ namespace DevProxyApp
         public readonly JobObjectManager Job = new JobObjectManager(false);
         public readonly List<Process> Processes = new List<Process>();
         public LocalProxyBridge PrivateBridge;
+        internal AiRoute PrivateRoute;
         internal AntigravityModelLog ModelLog;
         internal LocalProxyBridge ModelBridge;
         internal AiRoute ModelRoute;

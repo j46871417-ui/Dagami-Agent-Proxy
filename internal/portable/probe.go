@@ -50,6 +50,14 @@ func (c *Controller) Probe(parent context.Context, service string) ([]ProbeResul
 	if e != nil {
 		return nil, e
 	}
+	results := probeRoute(parent, bridge, hosts)
+	c.mu.Lock()
+	c.eventLocked("Проверен TLS/HTTP маршрута. Ответ модели и права аккаунта не проверялись.")
+	c.mu.Unlock()
+	return results, nil
+}
+
+func probeRoute(parent context.Context, bridge *Bridge, hosts []string) []ProbeResult {
 	if bridge.h2 != nil {
 		defer bridge.h2.CloseIdleConnections()
 	}
@@ -62,10 +70,10 @@ func (c *Controller) Probe(parent context.Context, service string) ([]ProbeResul
 			ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 			defer cancel()
 			start := time.Now()
-			status, e := probeHost(ctx, bridge, host)
+			status, failure := probeHost(ctx, bridge, host)
 			r := ProbeResult{Host: host, MS: time.Since(start).Milliseconds()}
-			if e != nil {
-				r.Error = "не удалось проверить TLS/HTTP"
+			if failure != nil {
+				r.Error = failure.stage
 			} else {
 				r.Status = status
 			}
@@ -73,16 +81,21 @@ func (c *Controller) Probe(parent context.Context, service string) ([]ProbeResul
 		}(i, host)
 	}
 	wg.Wait()
-	c.mu.Lock()
-	c.eventLocked("Проверен TLS/HTTP маршрута. Ответ модели и права аккаунта не проверялись.")
-	c.mu.Unlock()
-	return results, nil
+	return results
 }
 
-func probeHost(ctx context.Context, bridge *Bridge, host string) (int, error) {
+type probeError struct {
+	stage string
+	cause error
+}
+
+func (e *probeError) Error() string { return e.cause.Error() }
+func (e *probeError) Unwrap() error { return e.cause }
+
+func probeHost(ctx context.Context, bridge *Bridge, host string) (int, *probeError) {
 	conn, err := bridge.dial(ctx, host, 443)
 	if err != nil {
-		return 0, err
+		return 0, &probeError{"сбой подключения по маршруту", err}
 	}
 	defer conn.Close()
 	if deadline, ok := ctx.Deadline(); ok {
@@ -90,19 +103,35 @@ func probeHost(ctx context.Context, bridge *Bridge, host string) (int, error) {
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
+
 	tlsConn := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
 	if err = tlsConn.HandshakeContext(ctx); err != nil {
-		return 0, err
+		return 0, &probeError{"сбой TLS с сервисом", err}
 	}
 	if _, err = fmt.Fprintf(tlsConn, "HEAD / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", host); err != nil {
-		return 0, err
+		return 0, &probeError{"сбой HTTP с сервисом", err}
 	}
-	response, err := http.ReadResponse(bufio.NewReader(io.LimitReader(tlsConn, 32<<10)), &http.Request{Method: "HEAD"})
+	status, err := readProbeStatus(tlsConn)
 	if err != nil {
-		return 0, err
+		return 0, &probeError{"сбой HTTP с сервисом", err}
 	}
-	defer response.Body.Close()
-	return response.StatusCode, nil
+	return status, nil
+}
+
+func readProbeStatus(conn io.Reader) (int, error) {
+	reader := bufio.NewReader(io.LimitReader(conn, 32<<10))
+	request := &http.Request{Method: http.MethodHead}
+	for {
+		response, err := http.ReadResponse(reader, request)
+		if err != nil {
+			return 0, err
+		}
+		response.Body.Close()
+		// 101 ends HTTP/1.1; other 1xx responses precede the final status.
+		if response.StatusCode == http.StatusSwitchingProtocols || response.StatusCode >= 200 {
+			return response.StatusCode, nil
+		}
+	}
 }
 
 // ProbeOpenAITransport sends one unauthenticated HEAD request, with the same
@@ -114,5 +143,9 @@ func ProbeOpenAITransport(ctx context.Context, address string, signer managed.Pr
 		return 0, err
 	}
 	defer route.Close()
-	return probeHost(ctx, route.bridge, "api.openai.com")
+	status, failure := probeHost(ctx, route.bridge, "api.openai.com")
+	if failure != nil {
+		return 0, failure
+	}
+	return status, nil
 }

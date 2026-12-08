@@ -10,6 +10,28 @@ using DevProxyApp;
 class UpdateRouteChecks {
  static int checks;
  static void Assert(bool value,string message){checks++;if(!value)throw new Exception(message);}
+ static void CheckSystemServices(Type chooser) {
+  var flags=BindingFlags.Static|BindingFlags.NonPublic;
+  var systemService=chooser.GetMethod("WindowsService",flags);
+  var checksFor=chooser.GetMethod("Checks",flags);
+  string pac=SelectiveProxyRules.BuiltInPac(53200);
+  foreach(string service in new[]{"Codex","Gemini","Antigravity","Claude","Cursor"}) {
+   string selected=(string)systemService.Invoke(null,new object[]{service});
+   var checks=(Array)checksFor.Invoke(null,new object[]{selected});
+   var hosts=new List<string>();
+   foreach(var check in checks) {
+    string host=(string)check.GetType().GetField("Host",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(check);
+    hosts.Add(host);
+    bool routed=false;
+    for(string domain=host;domain.Contains(".");domain=domain.Substring(domain.IndexOf('.')+1))
+     if(pac.Contains("dnsDomainIs(host, \"."+domain+"\")")) {routed=true;break;}
+    Assert(routed||pac.Contains("host === \""+host+"\""),"Windows PAC omits "+host+" for "+service);
+   }
+   Assert(hosts.Count>0&&(service!="Codex"||hosts.Contains("api.openai.com")&&hosts.Contains("chatgpt.com")),
+    "System mode lost the probes for "+service);
+  }
+ }
+
  static void CheckWindowsProxyVerification(Type chooser) {
   var flags=BindingFlags.Static|BindingFlags.NonPublic;
   var check=chooser.GetMethod("VerifySystem",flags);
@@ -83,6 +105,7 @@ class UpdateRouteChecks {
  }
  static void Main(){try{
   var assembly=typeof(ManagedAccess).Assembly;
+  CheckSystemServices(assembly.GetType("DevProxyApp.AutomaticAiRoute"));
   var owned=assembly.GetType("DevProxyApp.WindowsSelectiveProxy").GetMethod("IsOwned",BindingFlags.Static|BindingFlags.NonPublic);
   Func<string,string,string,bool> matches=(current,previous,pending)=>(bool)owned.Invoke(null,new object[]{current,previous,pending});
   Assert(!matches("fixture",null,null),"Foreign PAC claimed without ownership record");

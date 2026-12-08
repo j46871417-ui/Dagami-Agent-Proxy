@@ -38,7 +38,7 @@ func TestBridgePreservesBufferedBytesAndHalfClose(t *testing.T) {
 		}
 		done <- e
 	}()
-	b, e := StartBridge("direct")
+	b, e := (&Bridge{paid: true}).start()
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -66,6 +66,10 @@ func TestBridgePreservesBufferedBytesAndHalfClose(t *testing.T) {
 	}
 	if e = <-done; e != nil {
 		t.Fatal(e)
+	}
+	traffic := b.Stats().Paid
+	if traffic == nil || traffic.Sent != uint64(len("first-bytes")) || traffic.Received != uint64(len(reply)) {
+		t.Fatalf("unexpected forwarded traffic: %+v", traffic)
 	}
 }
 func TestSOCKSAuthAndRemoteHostname(t *testing.T) {

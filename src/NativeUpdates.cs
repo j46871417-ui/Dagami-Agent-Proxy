@@ -41,7 +41,12 @@ namespace DevProxyApp {
   public static void SavePreferences(UpdatePreferences value){Atomic(Path.Combine(Root,"settings.json"),Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(value)));}
   public static UpdateCache Cache(){try{return ReadProtected<UpdateCache>(Path.Combine(Root,"cache.dat"));}catch{return null;}}
   public static void SaveCache(UpdateCache value){SaveProtected(Path.Combine(Root,"cache.dat"),value);}
-  public static bool IsNewer(UpdateRelease release){return release!=null&&UpdateVersion.Parse(release.Tag).CompareTo(UpdateVersion.Parse(Brand.ReleaseTag))>0;}
+  public static bool IsNewer(UpdateRelease release) {
+   if(release==null)return false;
+   try {return UpdateVersion.Parse(release.Tag).CompareTo(UpdateVersion.Parse(Brand.ReleaseTag))>0;}
+   catch(FormatException){return false;}
+   catch(OverflowException){return false;}
+  }
   public static void ValidateAsset(UpdateAsset asset,string tag,string name){
    if(asset==null||asset.Name!=name||asset.Size<512||asset.Size>MaxBinary||!Regex.IsMatch(asset.Sha256??"",@"\A[0-9a-fA-F]{64}\z"))throw new InvalidDataException("Релиз не содержит корректный EXE с SHA-256.");
    string expected="https://github.com/"+Repository+"/releases/download/"+Uri.EscapeDataString(tag)+"/"+name;
@@ -50,17 +55,67 @@ namespace DevProxyApp {
   static bool ArchiveName(string name,string tag){return name=="Dagami-Agent-Proxy-"+tag+"-windows.zip"||name=="Dagami-Agent-Proxy-windows-x64.zip"||name=="Dagami-Agent-Proxy-windows.zip";}
   public static void ValidateRelease(UpdateRelease value){if(value==null)throw new InvalidDataException("Нет релиза.");UpdateVersion.Parse(value.Tag);if(value.Page!="https://github.com/"+Repository+"/releases/tag/"+Uri.EscapeDataString(value.Tag))throw new InvalidDataException("Неверная страница релиза.");if(value.Archive!=null){if(!ArchiveName(value.Archive.Name,value.Tag))throw new InvalidDataException("Неподдерживаемое имя Windows-архива.");ValidateAsset(value.Archive,value.Tag,value.Archive.Name);}if(value.Gui!=null||value.Archive==null)ValidateAsset(value.Gui,value.Tag,"DagamiAgentProxy.exe");}
   static UpdateAsset Asset(Dictionary<string,object> data){string digest=Convert.ToString(data.ContainsKey("digest")?data["digest"]:null);return new UpdateAsset{Name=Convert.ToString(data["name"]),Url=Convert.ToString(data["browser_download_url"]),Size=Convert.ToInt64(data["size"]),Sha256=digest.StartsWith("sha256:",StringComparison.Ordinal)?digest.Substring(7):""};}
-  public static UpdateRelease SelectRelease(string json,bool includePrereleases){
-   var serializer=new JavaScriptSerializer{MaxJsonLength=4*1024*1024};var entries=serializer.DeserializeObject(json) as object[];if(entries==null)throw new InvalidDataException("GitHub вернул не список релизов.");UpdateRelease best=null;
-   foreach(object item in entries){var r=item as Dictionary<string,object>;if(r==null||Convert.ToBoolean(r["draft"])||(!includePrereleases&&Convert.ToBoolean(r["prerelease"])))continue;string tag=Convert.ToString(r["tag_name"]);try{UpdateVersion.Parse(tag);}catch(FormatException){continue;}catch(OverflowException){continue;}
-    var list=r["assets"] as object[];if(list==null)continue;UpdateAsset gui=null,cli=null,archive=null;
-    foreach(object raw in list){var a=raw as Dictionary<string,object>;if(a==null||Convert.ToString(a["state"])!="uploaded")continue;string name=Convert.ToString(a["name"]);if(name=="DagamiAgentProxy.exe"){if(gui!=null)throw new InvalidDataException("Повторяющийся GUI в релизе.");gui=Asset(a);}if(name=="dagami-proxy.exe"){if(cli!=null)throw new InvalidDataException("Повторяющийся CLI в релизе.");cli=Asset(a);}}
-    foreach(object raw in list){var a=raw as Dictionary<string,object>;if(a!=null&&Convert.ToString(a["state"])=="uploaded"&&ArchiveName(Convert.ToString(a["name"]),tag)){if(archive!=null)throw new InvalidDataException("Несколько Windows-архивов в релизе.");archive=Asset(a);}}
-    if(gui==null&&archive==null)continue;
-    string notes=Convert.ToString(r.ContainsKey("body")?r["body"]:"");if(notes.Length>12000)notes=notes.Substring(0,12000);
-    var candidate=new UpdateRelease{Tag=tag,Page=Convert.ToString(r["html_url"]),Notes=notes,Prerelease=Convert.ToBoolean(r["prerelease"]),Gui=gui,Cli=cli,Archive=archive};ValidateRelease(candidate);
-    if(best==null||UpdateVersion.Parse(tag).CompareTo(UpdateVersion.Parse(best.Tag))>0)best=candidate;
-   }return best;
+  public static UpdateRelease SelectRelease(string json,bool includePrereleases) {
+   var serializer=new JavaScriptSerializer{MaxJsonLength=4*1024*1024};
+   var entries=serializer.DeserializeObject(json) as object[];
+   if(entries==null)throw new InvalidDataException("GitHub вернул не список релизов.");
+
+   UpdateRelease best=null;
+   UpdateVersion bestVersion=null;
+   foreach(object entry in entries) {
+    var fields=entry as Dictionary<string,object>;
+    if(fields==null)continue;
+    try {
+     var candidate=ReadRelease(fields,includePrereleases);
+     if(candidate==null)continue;
+     var version=UpdateVersion.Parse(candidate.Tag);
+     if(bestVersion==null||version.CompareTo(bestVersion)>0) {
+      best=candidate;
+      bestVersion=version;
+     }
+    } catch(InvalidDataException) { }
+      catch(FormatException) { }
+      catch(OverflowException) { }
+      catch(KeyNotFoundException) { }
+      catch(InvalidCastException) { }
+   }
+   return best;
+  }
+
+  static UpdateRelease ReadRelease(Dictionary<string,object> fields,bool includePrereleases) {
+   if(Convert.ToBoolean(fields["draft"]))return null;
+   bool prerelease=Convert.ToBoolean(fields["prerelease"]);
+   if(prerelease&&!includePrereleases)return null;
+   string tag=Convert.ToString(fields["tag_name"]);
+   var assets=fields["assets"] as object[];
+   if(assets==null)return null;
+
+   var release=new UpdateRelease {
+    Tag=tag, Page=Convert.ToString(fields["html_url"]), Prerelease=prerelease
+   };
+   object body;
+   if(fields.TryGetValue("body",out body)) {
+    string notes=Convert.ToString(body);
+    release.Notes=notes.Length>12000?notes.Substring(0,12000):notes;
+   }
+   foreach(object raw in assets) {
+    var asset=raw as Dictionary<string,object>;
+    if(asset==null||Convert.ToString(asset["state"])!="uploaded")continue;
+    string name=Convert.ToString(asset["name"]);
+    if(name=="DagamiAgentProxy.exe") {
+     if(release.Gui!=null)throw new InvalidDataException("Повторяющийся GUI в релизе.");
+     release.Gui=Asset(asset);
+    } else if(name=="dagami-proxy.exe") {
+     if(release.Cli!=null)throw new InvalidDataException("Повторяющийся CLI в релизе.");
+     release.Cli=Asset(asset);
+    } else if(ArchiveName(name,tag)) {
+     if(release.Archive!=null)throw new InvalidDataException("Несколько Windows-архивов в релизе.");
+     release.Archive=Asset(asset);
+    }
+   }
+   if(release.Gui==null&&release.Archive==null)return null;
+   ValidateRelease(release);
+   return release;
   }
   public static UpdateRelease Check(bool includePrereleases){using(var network=new UpdateNetwork()){string json=Encoding.UTF8.GetString(network.Get(new Uri(Api),4*1024*1024));return SelectRelease(json,includePrereleases);}}
   public static string Download(UpdateRelease release,Action<string> progress){

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -17,6 +18,13 @@ namespace DevProxyApp
     {
         internal readonly string Proxy, Dns;
         internal ExternalConnectionProfile(string proxy,string dns) { Proxy=proxy; Dns=dns; }
+    }
+
+    internal sealed class LocalProxyCandidate
+    {
+        internal readonly ExternalClientPreset Preset;
+        internal readonly AiRoute Route;
+        internal LocalProxyCandidate(ExternalClientPreset preset,AiRoute route) { Preset=preset;Route=route; }
     }
 
     internal static class ApplicationRuntime
@@ -61,6 +69,32 @@ namespace DevProxyApp
                 }
             }
             return new ExternalConnectionProfile(proxy,spec.Length==0?null:spec);
+        }
+
+        internal static LocalProxyCandidate[] LocalProxyCandidates(ConfigManager config,ISet<int> ownPorts) {
+            var result=new List<LocalProxyCandidate>();
+            var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var preset in ExternalClients) {
+                var saved=config.SavedExternalProfile(preset.Id);
+                if(saved!=null)AddLocalProxy(result,seen,ownPorts,preset,saved.Proxy,saved.Dns);
+            }
+            foreach(var preset in ExternalClients)
+                AddLocalProxy(result,seen,ownPorts,preset,preset.Address,null);
+            return result.ToArray();
+        }
+
+        static void AddLocalProxy(List<LocalProxyCandidate> result,HashSet<string> seen,ISet<int> ownPorts,
+            ExternalClientPreset preset,string proxy,string dns) {
+            Uri uri;
+            IPAddress address;
+            if(!UpstreamProxyDiagnostics.TryParse(proxy,out uri)||
+               !IPAddress.TryParse(uri.IdnHost.Trim('[',']'),out address)||
+               !IPAddress.IsLoopback(address.IsIPv4MappedToIPv6?address.MapToIPv4():address)||
+               ownPorts.Contains(uri.Port))return;
+            string key=uri.Scheme+"://"+uri.GetComponents(UriComponents.HostAndPort,UriFormat.UriEscaped);
+            if(!seen.Add(key))return;
+            var route=new AiRoute(preset.Label+" · "+key,proxy,dns){ProfileDns=dns!=null};
+            result.Add(new LocalProxyCandidate(preset,route));
         }
 
         internal static bool ExternalPortOpen(string proxy) {

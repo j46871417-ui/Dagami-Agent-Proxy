@@ -401,7 +401,7 @@ namespace DevProxyApp
 
         private CancellationTokenSource _launchProbeCancellation;
 
-        private async void RunPrimaryNativeAction()
+        private void RunPrimaryNativeAction()
         {
             if (_launchProbeCancellation != null) {
                 _primaryAppAction.Enabled = false;
@@ -409,8 +409,14 @@ namespace DevProxyApp
                 _launchProbeCancellation.Cancel();
                 return;
             }
-            if (_preview) return;
-            var target = SelectedNativeTarget(); NativeSession session;
+            if (_preview || _targetList.SelectedItems.Count == 0) return;
+            RunNativeTarget(SelectedNativeTarget());
+        }
+
+        private async void RunNativeTarget(AppTarget target)
+        {
+            if (_preview || _nativeBusy) return;
+            NativeSession session;
             if (_nativeSessions.TryGetValue(target.Id, out session) && session.RunningProcess != null) {
                 FocusSession(session.RunningProcess); return;
             }
@@ -425,9 +431,11 @@ namespace DevProxyApp
                 }
                 if (activation != DialogResult.OK || !HasLaunchConnection(target,config)) return;
             }
-            var route = AntigravityIntegration.IsIde(target.ExePath) ? config.AntigravityLaunchRoute() : null;
+            var route = AntigravityIntegration.UsesLaunchRoute(target.ExePath) ? config.AntigravityLaunchRoute() : null;
             bool chooseAnother = false;
             bool routeChecked = false;
+            string launchService=AppDiagnosticService(target);
+            if(launchService!=null)RouteReadiness(launchService,"готовим запуск — подождите");
             _nativeBusy = true; SetNativeButtonsEnabled(false);
             _primaryAppAction.Text = "Запуск…"; _primaryAppAction.Refresh();
             try {
@@ -450,6 +458,7 @@ namespace DevProxyApp
                         }
                         routeChecked = failure == null;
                         if (!routeChecked) {
+                            RouteReadiness(launchService,"сохранённый маршрут не прошёл проверку");
                             var decision = MessageBox.Show(this, BugReports.Clean(failure) +
                                 "\r\n\r\nДа — запустить с сохранённым маршрутом.\r\nНет — подобрать другой маршрут.",
                                 "Маршрут Antigravity не подтверждён", MessageBoxButtons.YesNoCancel,
@@ -462,11 +471,15 @@ namespace DevProxyApp
                 _primaryAppAction.Text = "Запуск…";
                 string error;
                 if (!LaunchTarget(target, out error)) {
+                    if(launchService!=null)RouteReadiness(launchService,"запуск не завершён",routeChecked);
                     MessageBox.Show(this, error ?? "Не удалось запустить приложение.", "Запуск приложения", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     _appFeedback.Text = error ?? "Не удалось запустить приложение.";
                     return;
                 }
                 string notice;
+                if(launchService!=null)
+                    RouteReadiness(launchService,routeChecked?"приложение запущено — можно отправить запрос":
+                        "приложение запущено через Dagami — отправьте пробный запрос");
                 _appFeedback.Text = routeChecked ? "Маршрут проверен. Antigravity запущен. Отправьте запрос для проверки модели." :
                     _nativeClientNotices.TryGetValue(target.Id,out notice) ? "Процесс запущен. "+notice : "Процесс запущен. Доступ к сервису можно проверить на вкладке «Диагностика».";
             } catch (OperationCanceledException) {
@@ -487,7 +500,7 @@ namespace DevProxyApp
         private static bool HasLaunchConnection(AppTarget target,ConfigManager config)
         {
             return string.IsNullOrEmpty(config.LastLoadError) &&
-                ((target!=null&&AntigravityIntegration.IsIde(target.ExePath)&&config.AntigravityLaunchRoute()!=null) ||
+                ((target!=null&&AntigravityIntegration.UsesLaunchRoute(target.ExePath)&&config.AntigravityLaunchRoute()!=null) ||
                  HasConfiguredConnection(config.LastProxy,config.UseDagamiDns,config.UseProxy));
         }
 
@@ -515,7 +528,8 @@ namespace DevProxyApp
 
         private LocalProxyBridge AppDiagnosticBridge(NativeSession session)
         {
-            return session != null && session.PrivateBridge != null ? session.PrivateBridge : _rescueBridge;
+            var owner=session != null && session.PrivateBridge != null ? session.PrivateBridge : _rescueBridge;
+            return owner==null?null:owner.CurrentRoute;
         }
 
         private async void CheckSelectedAppRoute()
@@ -646,6 +660,13 @@ namespace DevProxyApp
             if (session.ModelRouteObserved)
                 _antigravityRoutes.Record(session.ModelDnsFallback ? null : session.ModelRoute, outcome, session.ModelLog.LastEventUtc, session.ModelSmartDnsAddresses);
             string observedRoute = session.ModelRouteObserved ? "путь через Dagami подтверждён" : "путь через Dagami не подтверждён";
+            if(!_nativeBusy) {
+                if(outcome==AntigravityModelOutcome.AccountRejected)
+                    RouteReadiness("Antigravity","проверьте вход и доступ аккаунта");
+                else if(outcome==AntigravityModelOutcome.RegionRejected&&session.ModelRouteObserved&&_recoveryWaitingService!="Antigravity")
+                    RouteReadiness("Antigravity","региональный отказ — нужен другой маршрут");
+                else if(outcome!=AntigravityModelOutcome.RegionRejected||!session.ModelRouteObserved)RouteReady("Antigravity",session);
+            }
             Logger.Log("[Antigravity model] " + outcome + " · " + observedRoute +
                 (session.ModelSmartDnsAddresses.Count == 0 ? "" : " · Smart DNS " + string.Join(", ", session.ModelSmartDnsAddresses)));
             RememberAntigravityReport(session);
@@ -873,7 +894,9 @@ namespace DevProxyApp
                 string listStatus = !target.IsInstalled ? "Не найдено" : needsRepair ? "Проверить запуск" : hasPatchRecords ? "Настроено" : "Готово к запуску";
                 if (_targetList.SelectedItems[0].SubItems[1].Text != listStatus) _targetList.SelectedItems[0].SubItems[1].Text = listStatus;
             }
-            _targetDetails.Text = state;
+            var activeBridge = running ? AppDiagnosticBridge(session) : null;
+            var traffic = activeBridge == null ? "" : activeBridge.MeteredTrafficStatus;
+            _targetDetails.Text = traffic.Length == 0 ? state : state + " · " + traffic;
             UpdateAppRunStatus(target, running ? session : null);
             _shortcutExplanation.Text = target == null ? "Выберите приложение, чтобы настроить его ярлыки." : _shortcutIssue != null ?
                 (_shortcutIssue.TrimEnd('.') + ". Нажмите «Проверить и восстановить».") : needsClientPreparation ?

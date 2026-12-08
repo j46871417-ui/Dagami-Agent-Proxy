@@ -69,7 +69,7 @@ class LocalUiChecks {
     Application.DoEvents();
     Assert(!menu.Visible&&!menu.IsDisposed,"An outside click must dismiss the reusable theme menu");
  }
- [STAThread] static int Main() {
+ [STAThread] static int Main(string[] args) {
   try {
    Application.EnableVisualStyles();
    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
@@ -81,6 +81,54 @@ class LocalUiChecks {
     Assert(((ListView)Get(form,"_targetList")).Items.Count==0,"App discovery delayed construction of the first window");
     Assert(typeof(MainForm).GetMethod("AntigravitySession",Private).Invoke(form,null)==null,"Login lookup crashes on missing application paths without a session");
     form.StartPosition = FormStartPosition.Manual; form.Location = new Point(-30000, -30000); form.Opacity = 1; form.Show(); Application.DoEvents();
+    if(Array.IndexOf(args,"--route-readiness")>=0) {
+     var durationPicker=(ComboBox)form.Controls.Find("AutomaticAiSearchDuration",true)[0];
+     Assert(durationPicker.Items.Count==3&&(string)durationPicker.Items[2]=="Без ограничений","Unlimited search is missing from the dashboard");
+     durationPicker.SelectedIndex=2;
+     var readiness=(Label)form.Controls.Find("RouteReadinessStatus",true)[0];
+     var readinessLaunch=(Button)form.Controls.Find("LaunchVerifiedRouteTarget",true)[0];
+     Assert(readiness.Visible&&!readinessLaunch.Visible,"Idle dashboard exposed a launch without a verified route");
+     Call(form,"RouteReadiness","Antigravity","подбор · проверено 2 из 5",false,false);
+     Assert(readiness.Text.Contains("2 из 5")&&!readinessLaunch.Visible,"Route progress did not suppress the launch action");
+     Call(form,"RouteReady","Antigravity",null);
+     Assert(readiness.Text.Contains("маршрут проверен")&&readinessLaunch.Visible&&readinessLaunch.Text=="Запустить через Dagami",
+      "A saved Antigravity route did not offer a managed launch");
+     var scope=(CheckBox)form.Controls.Find("AutomaticAiSystemProxy",true)[0];
+     var recovery=(CheckBox)form.Controls.Find("AutomaticRouteRecovery",true)[0];
+     Assert(!scope.Checked&&scope.Visible&&scope.Text=="Для всей Windows","System recovery is missing or active by default");
+     scope.Checked=true;
+     Assert(readiness.Text.Contains("в Windows")&&!readinessLaunch.Visible,"Windows scope advertised a managed launch");
+     var service=(ComboBox)form.Controls.Find("AutomaticAiService",true)[0];
+     foreach(string name in service.Items) {
+      service.SelectedItem=name;
+      Call(form,"SystemRouteReady",name);
+      Assert(readiness.Text.StartsWith(name+" · прокси Windows проверен")&&!readinessLaunch.Visible,
+       "Windows readiness is missing for "+name);
+     }
+     service.SelectedItem="Antigravity";
+     scope.Checked=false;
+     form.Size=form.MinimumSize;
+     Application.DoEvents();
+     Assert(scope.Parent.ClientRectangle.Contains(scope.Bounds)&&scope.Left>=recovery.Right&&
+            scope.Width>=scope.PreferredSize.Width&&scope.Height>=scope.PreferredSize.Height,
+      "Windows scope is clipped at minimum window size: "+scope.Bounds+" in "+scope.Parent.ClientRectangle+
+      ", recovery "+recovery.Bounds+", preferred "+scope.PreferredSize);
+     foreach(bool restart in new[]{false,true}) {
+      Call(form,"RouteReadiness","Antigravity","маршрут проверен",true,restart);
+      var buttonArea=readinessLaunch.Parent.ClientRectangle;
+      int textWidth=TextRenderer.MeasureText(readinessLaunch.Text,readinessLaunch.Font).Width;
+      Assert(buttonArea.Contains(readinessLaunch.Bounds)&&readinessLaunch.Height>=readinessLaunch.MinimumSize.Height,
+       "Route action is clipped at minimum window size: "+readinessLaunch.Bounds+" in "+buttonArea);
+      Assert(readinessLaunch.Width>=textWidth+24,"Route action text is clipped");
+      Assert(readiness.Right<=readinessLaunch.Left,"Route status overlaps the action");
+     }
+     Picture(form,"route-readiness-minimum.png");
+     var uses=typeof(AntigravityIntegration).GetMethod("UsesLaunchRoute",BindingFlags.Static|BindingFlags.NonPublic);
+     Assert((bool)uses.Invoke(null,new object[]{"agy.exe"})&&
+      !(bool)uses.Invoke(null,new object[]{"language_server.exe"}),"Saved route eligibility did not cover the Antigravity CLI");
+     Console.WriteLine("PASS "+checks+" route readiness UI checks");
+     return 0;
+    }
     var menu = (ContextMenuStrip)Get(form, "_appActions");
     var list = (ListView)Get(form, "_targetList");
     Assert(list.ContextMenuStrip==menu&&menu.Items.Count==3&&menu.Items[0].Text=="Остановить"&&
@@ -193,8 +241,9 @@ class LocalUiChecks {
     var autoService=(ComboBox)pages[0].Controls.Find("AutomaticAiService",true)[0];
     var autoPublic=(CheckBox)pages[0].Controls.Find("AutomaticAiAllowPublic",true)[0];
     var duration=(ComboBox)pages[0].Controls.Find("AutomaticAiSearchDuration",true)[0];
-    Assert(duration.Visible&&duration.SelectedIndex==0&&duration.Items.Count==2&&
-     (string)duration.Items[0]=="60 с"&&(string)duration.Items[1]=="120 с","The search budget chooser is missing or has the wrong default");
+    Assert(duration.Visible&&duration.SelectedIndex==0&&duration.Items.Count==3&&
+     (string)duration.Items[0]=="60 с"&&(string)duration.Items[1]=="120 с"&&
+     (string)duration.Items[2]=="Без ограничений","The search budget chooser is missing an option or has the wrong default");
     Assert(autoService.Visible&&autoService.Items.Count==5&&autoPublic.Visible&&!autoPublic.Checked,"Automatic setup options are missing or public fallback is enabled by default");
     var cancelField=typeof(MainForm).GetField("_autoAiSearchCancellation",Private);
     var busyField=typeof(MainForm).GetField("_nativeBusy",Private);

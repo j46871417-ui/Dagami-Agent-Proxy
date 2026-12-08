@@ -73,6 +73,7 @@ namespace DevProxyApp {
      Status(args.Length==2);
      return true;
     case "check": Check(args,standalone);return true;
+    case "compare": Compare(args,standalone);return true;
     case "app":
      if(args.Length<3||args.Length>4||args[1]!="add")throw new ArgumentException("app add ПУТЬ [ИМЯ]");
      RequireTerms(standalone);
@@ -93,7 +94,7 @@ namespace DevProxyApp {
    Console.WriteLine(Brand.Name+" "+Brand.ReleaseTag+" · Windows");
    Console.WriteLine("Использование: "+exe+" КОМАНДА");
    Console.WriteLine("  help | version | terms [accept]");
-   Console.WriteLine("  status [--json] | check СЕРВИС");
+   Console.WriteLine("  status [--json] | check СЕРВИС | compare СЕРВИС");
    Console.WriteLine("  apps [--json | --details] | doctor [APP_ID | --apps]");
    Console.WriteLine("  app add ПУТЬ [ИМЯ]");
    Console.WriteLine("  run APP_ID [-- АРГУМЕНТЫ] | bridge [--port ПОРТ] [--windows-proxy]");
@@ -247,9 +248,13 @@ namespace DevProxyApp {
      Console.WriteLine("http://127.0.0.1:"+bridge.BoundPort);
      Console.Error.WriteLine("[РАБОТАЕТ] "+RouteMode(cfg)+" · DNS Dagami для приложений: "+(AppDnsEnabled(cfg)?"настроен":"выкл.")+
       " · прокси Windows: "+(owned!=null?"включён этим процессом":"без изменений")+" · Ctrl+C для остановки");
-     while(!stopped.Wait(2000))Console.Error.WriteLine("[МОСТ] активно: "+bridge.ActiveConnections+
-      " · подключений: "+bridge.TotalConnections+" · открыто CONNECT-туннелей: "+bridge.EstablishedTunnels+
-      (bridge.IsHttpsReserveInUse?" · новые туннели через HTTPS-резерв":""));
+     while(!stopped.Wait(2000)) {
+      string traffic=bridge.MeteredTrafficStatus;
+      Console.Error.WriteLine("[МОСТ] активно: "+bridge.ActiveConnections+
+       " · подключений: "+bridge.TotalConnections+" · открыто CONNECT-туннелей: "+bridge.EstablishedTunnels+
+       (bridge.IsHttpsReserveInUse?" · новые туннели через HTTPS-резерв":"")+
+       (traffic.Length==0?"":" · "+traffic));
+     }
     } finally {
      if(activity!=null)activity.Dispose();
      Console.CancelKeyPress-=interrupt;
@@ -332,6 +337,19 @@ namespace DevProxyApp {
    lastCheck=service+(failure==null?" · HTTPS проверен":" · проверка маршрута не прошла");
    Console.WriteLine("[ИТОГ] "+lastCheck);
    if(failure!=null){Console.Error.WriteLine(BugReports.Clean(failure));Environment.ExitCode=3;}
+  }
+
+  static void Compare(string[] args,bool standalone) {
+   const string usage="compare Gemini|Antigravity|Codex|Claude|Cursor";
+   if(args.Length!=2)throw new ArgumentException(usage);
+   string service=Array.Find(AutomaticAiRoute.Services,name=>name.Equals(args[1],StringComparison.OrdinalIgnoreCase));
+   if(service==null)throw new ArgumentException(usage);
+   RequireTerms(standalone);
+   var routes=AutomaticAiRoute.ComparisonRoutes(ConfigManager.Instance);
+   RunCancellable(token=>{
+    foreach(var report in AutomaticAiRoute.CompareRoutes(routes,service,token))Console.WriteLine(report);
+    Console.WriteLine("Вход и работу модели проверьте в самом сервисе.");
+   },25000);
   }
 
   static void Recover(string[] args,bool standalone) {

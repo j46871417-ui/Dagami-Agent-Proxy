@@ -38,6 +38,8 @@ namespace DevProxyApp
         public bool EncryptedStub { get; set; }
         public bool StubIpv6 { get; set; }
         public string CustomUpstreamSpec { get; set; }
+        public string ExpectedDnsState { get; set; }
+        public string ExpectedUpstreamSpec { get; set; }
         public string Preset { get; set; }
         public bool ChangeAdapters { get; set; }
         public bool UseNrpt { get; set; }
@@ -86,9 +88,16 @@ namespace DevProxyApp
         }
         public static void Validate(SystemDnsRequest request) {
             Guid id;
-            if (request == null || !Guid.TryParseExact(request.JobId, "N", out id) || (request.Operation != "Apply" && request.Operation != "Restore" && request.Operation != "ResetAll")) throw new ArgumentException("Некорректная операция DNS.");
+            if (request == null || !Guid.TryParseExact(request.JobId, "N", out id) || (request.Operation != "Apply" && request.Operation != "Restore" && request.Operation != "ResetAll" && request.Operation != "SwitchUpstream")) throw new ArgumentException("Некорректная операция DNS.");
             if (request.Operation == "ResetAll") { if (!request.ConfirmResetAll) throw new ArgumentException("Для полного сброса нужны два подтверждения."); return; }
             if (request.Operation == "Restore") return;
+            if (request.Operation == "SwitchUpstream") {
+                if (!Guid.TryParseExact(request.ExpectedDnsState,"N",out id)||
+                    string.IsNullOrWhiteSpace(request.ExpectedUpstreamSpec)||string.IsNullOrWhiteSpace(request.CustomUpstreamSpec)||
+                    request.ExpectedUpstreamSpec.Length>1024||request.CustomUpstreamSpec.Length>1024)
+                    throw new ArgumentException("Некорректный запрос смены шифрованного DNS.");
+                return;
+            }
             if(request.EncryptedStub && (request.Server!="127.0.0.1" || (request.Servers!=null && (request.Servers.Length!=1 || request.Servers[0]!="127.0.0.1"))))throw new ArgumentException("Для шифрованного DNS нужен локальный резолвер 127.0.0.1.");
             IPAddress ip;
             if (!IPAddress.TryParse(request.Server, out ip)) throw new ArgumentException("Укажите IP-адрес DNS-сервера, например 45.147.31.32.");
@@ -144,6 +153,7 @@ namespace DevProxyApp
             if (operation != request.Operation) throw new ArgumentException("Operation mismatch.");
             data = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(request));
             ProtectStore();
+            if(request.Operation=="SwitchUpstream")return SwitchOwnedUpstream(request);
             if(request.Operation=="Apply"&&request.EncryptedStub)try{DnsServiceHost.EnsureInstalled(request.CustomUpstreamSpec);request.StubIpv6=request.ChangeAdapters&&DnsServiceHost.Probe(IPAddress.IPv6Loopback);data=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(request));}catch(Exception error){
                 string jobs=Path.Combine(StoreRoot,"jobs");Directory.CreateDirectory(jobs);var permissions=new DirectorySecurity();AddStoreRules(permissions,true);Directory.SetAccessControl(jobs,permissions);
                 File.WriteAllText(Path.Combine(jobs,request.JobId+".json"),new JavaScriptSerializer().Serialize(new{Success=false,Message="Не удалось подготовить службу шифрованного DNS. Настройки сети не менялись. "+error.Message}),new UTF8Encoding(true));return 1;
@@ -166,6 +176,49 @@ namespace DevProxyApp
                 }
             } finally { if (File.Exists(scriptPath)) File.Delete(scriptPath); }
         }
+        static int SwitchOwnedUpstream(SystemDnsRequest request) {
+            const string mutexName=@"Global\DevProxy.SystemDns.Operation";
+            string message;
+            bool success=false;
+            using(var mutex=new Mutex(false,mutexName)) {
+                bool acquired=false;
+                try {
+                    try { acquired=mutex.WaitOne(0); } catch(AbandonedMutexException) { acquired=true; }
+                    if(!acquired)throw new IOException("Другая настройка DNS ещё выполняется.");
+                    var serializer=new JavaScriptSerializer();
+                    var state=serializer.Deserialize<Dictionary<string,object>>(ReadStoredText(Path.Combine(StoreRoot,"state.json")));
+                    var custom=serializer.Deserialize<Dictionary<string,object>>(ReadStoredText(Path.Combine(DnsServiceHost.DirectoryPath,"dns-custom.json")));
+                    if(!CanSwitchOwnedUpstream(request,state,custom)||!DnsServiceHost.IsRunning())
+                        throw new IOException("Действующий DNS изменился. Настройки сохранены.");
+                    DnsServiceHost.EnsureInstalled(request.CustomUpstreamSpec);
+                    message="Источники шифрованного DNS обновлены.";
+                    success=true;
+                } catch(Exception error) {
+                    message=error.Message.Contains("rollback failed")||error.Message.Contains("rollback requires attention")
+                        ?"Rollback incomplete: не удалось вернуть прежний источник DNS."
+                        :BugReports.Clean(error.Message);
+                } finally { if(acquired)mutex.ReleaseMutex(); }
+            }
+            string jobs=Path.Combine(StoreRoot,"jobs");
+            Directory.CreateDirectory(jobs);
+            var permissions=new DirectorySecurity();
+            AddStoreRules(permissions,true);
+            Directory.SetAccessControl(jobs,permissions);
+            File.WriteAllText(Path.Combine(jobs,request.JobId+".json"),
+                new JavaScriptSerializer().Serialize(new {Success=success,Message=message}),new UTF8Encoding(true));
+            return success?0:1;
+        }
+
+        internal static bool CanSwitchOwnedUpstream(SystemDnsRequest request,Dictionary<string,object> state,Dictionary<string,object> custom) {
+            object id,status,encrypted,adapters,nrpt,spec;
+            return state!=null&&custom!=null&&state.TryGetValue("Id",out id)&&Convert.ToString(id)==request.ExpectedDnsState&&
+                state.TryGetValue("Status",out status)&&Convert.ToString(status)=="Applied"&&
+                state.TryGetValue("EncryptedStub",out encrypted)&&object.Equals(encrypted,true)&&
+                state.TryGetValue("ChangeAdapters",out adapters)&&object.Equals(adapters,false)&&
+                state.TryGetValue("UseNrpt",out nrpt)&&object.Equals(nrpt,true)&&
+                custom.TryGetValue("Spec",out spec)&&DnsCatalogue.SameServiceSpec(request.ExpectedUpstreamSpec,Convert.ToString(spec));
+        }
+
         public static ProcessStartInfo EngineStart(string operation, string payload, string scriptPath) {
             if (operation != "Apply" && operation != "Restore" && operation != "ResetAll") throw new ArgumentException("Invalid operation.");
             string canonical = Convert.ToBase64String(Convert.FromBase64String(payload));

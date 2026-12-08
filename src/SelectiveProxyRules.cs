@@ -6,6 +6,10 @@ using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace DevProxyApp {
+ internal sealed class WindowsProxyConflictException:InvalidOperationException {
+  internal WindowsProxyConflictException():base("В Windows уже настроен другой прокси. Отключите его перед включением Dagami."){}
+ }
+
  // PAC applies only to software that honours the operating-system proxy settings.
  // It is generated locally; this class neither hosts it nor changes system settings.
  internal static class WindowsSelectiveProxy {
@@ -59,7 +63,7 @@ namespace DevProxyApp {
     var current=settings.GetValue(AutoConfig);
     if((current!=null&&!object.Equals(current,"")&&!IsOwned(current,state.GetValue(Owner),state.GetValue(Pending))) ||
        object.Equals(settings.GetValue("ProxyEnable"),1))
-     throw new InvalidOperationException("В Windows уже настроен другой прокси. Отключите его перед включением Dagami.");
+     throw new WindowsProxyConflictException();
     // Either marker identifies our active PAC if the process stops mid-switch.
     if(IsOwned(current,state.GetValue(Owner),state.GetValue(Pending)))
      state.SetValue(Owner,current,RegistryValueKind.String);

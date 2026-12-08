@@ -45,11 +45,12 @@ type Event struct {
 	Message string `json:"message"`
 }
 type SessionInfo struct {
-	ID      string `json:"id"`
-	App     string `json:"app"`
-	Profile string `json:"profile"`
-	PID     int    `json:"pid"`
-	Bridge  string `json:"bridge"`
+	ID      string         `json:"id"`
+	App     string         `json:"app"`
+	Profile string         `json:"profile"`
+	PID     int            `json:"pid"`
+	Bridge  string         `json:"bridge"`
+	Paid    *TunnelTraffic `json:"paid_traffic,omitempty"`
 }
 type session struct {
 	SessionInfo
@@ -234,7 +235,11 @@ func (c *Controller) Snapshot() Snapshot {
 	}
 	sessions := []SessionInfo{}
 	for _, s := range c.sessions {
-		sessions = append(sessions, s.SessionInfo)
+		info := s.SessionInfo
+		if s.bridge != nil {
+			info.Paid = s.bridge.Stats().Paid
+		}
+		sessions = append(sessions, info)
 	}
 	return Snapshot{state, sessions, append([]Event(nil), c.events...), runtime.GOOS, c.preview, RoutingOnly}
 }
@@ -277,9 +282,7 @@ func (c *Controller) SaveProfile(name, raw string) error {
 func (c *Controller) SelectProfile(id string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.sessions) > 0 {
-		return errors.New("сначала остановите активные сессии")
-	}
+	// Running sessions already own their bridges. Selection affects future launches.
 	for _, p := range c.state.Profiles {
 		if p.ID == id {
 			old := c.state.Active

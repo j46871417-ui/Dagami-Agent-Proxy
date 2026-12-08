@@ -248,7 +248,7 @@ namespace DevProxyApp {
    return device;
   }
 
-  internal TcpClient ConnectTls(out Stream stream) {
+  internal TcpClient ConnectTls(out Stream stream,Action<TcpClient> track,Action<TcpClient> release) {
    var clock=Clock(Endpoint);
    bool probe;
    lock(clock.Sync)probe=clock.StartProbe();
@@ -256,7 +256,7 @@ namespace DevProxyApp {
     try {Send(Endpoint,"GET","/v1/config",null,null);}
     catch(IOException){}catch(SocketException){}catch(WebException){}catch(TimeoutException){}
    }
-   var connection=GatewayTransport.Open(Endpoint,"managed-proxy",12000);
+   var connection=GatewayTransport.Open(Endpoint,"managed-proxy",12000,track,release);
    stream=connection.Stream;return connection.Client;
   }
   Tuple<int,string> SendSigned(string method,string path,byte[] body) {

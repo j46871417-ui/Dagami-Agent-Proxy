@@ -491,10 +491,10 @@ namespace DevProxyApp
             _updateLink = new LinkLabel { Text = "Обновления\n"+Brand.ReleaseTag, Size = new Size(168,38), AutoSize=false, Font=new Font("Segoe UI",9), LinkColor=FluentTheme.Muted, LinkBehavior=LinkBehavior.HoverUnderline, AccessibleName="Обновления GitHub; установлено "+Brand.ReleaseTag, Margin=new Padding(0,0,0,8) };
             _updateLink.LinkClicked+=(sender,e)=>ExecuteNativeAction(OpenUpdates);
             footer.Controls.Add(_updateLink);
-            var donate = new LinkLabel { Text = "Поддержать проект", AutoSize = true, LinkBehavior = LinkBehavior.HoverUnderline, LinkColor = FluentTheme.Accent, Margin = new Padding(0, 0, 0, 12), AccessibleName = "Поддержать проект — CloudTips" };
-            donate.LinkClicked += (sender, e) => OpenCommunityLink("https://pay.cloudtips.ru/p/671fda86");
+            var donate = new LinkLabel { Text = "Поддержать проект", AutoSize = true, LinkBehavior = LinkBehavior.HoverUnderline, LinkColor = FluentTheme.Accent, Margin = new Padding(0, 0, 0, 12), AccessibleName = "Как поддержать разработку Dagami" };
+            donate.LinkClicked += (sender, e) => ShowProjectSupport();
             footer.Controls.Add(donate);
-            foreach (var entry in new string[][] { new [] { "Канал в Telegram", "https://t.me/dagamvi", "Паблик Dagamvi" } }) {
+            foreach (var entry in new string[][] { new [] { "Канал в Telegram", Brand.TelegramChannel, "Канал Dagami в Telegram" }, new [] { "Чат и техподдержка", Brand.TelegramDiscussion, "Обсуждение Dagami в Telegram" } }) {
                 string address = entry[1];
                 var link = new LinkLabel { Text = entry[0], Tag = address, AccessibleName = entry[2], AutoSize = true,
                     LinkColor = FluentTheme.Muted, LinkBehavior = LinkBehavior.HoverUnderline, ActiveLinkColor = FluentTheme.Text, Margin = new Padding(0, 0, 0, 10) };
@@ -525,17 +525,19 @@ namespace DevProxyApp
 
             var apps = new FluentLayout { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = BackColor };
             apps.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            apps.RowStyles.Add(new RowStyle(SizeType.Absolute, 142));
+            apps.RowStyles.Add(new RowStyle(SizeType.Absolute, 205));
             apps.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
             apps.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             apps.RowStyles.Add(new RowStyle(SizeType.Absolute, 226));
             var connection = new FluentHero { Dock = DockStyle.Fill, Padding = new Padding(16, 11, 16, 10), Margin = new Padding(0, 0, 0, 12) };
-            var connectionRows = new FluentLayout { Dock = DockStyle.Fill, BackColor = Color.Transparent, ColumnCount = 3, RowCount = 4, Margin = Padding.Empty };
+            var connectionRows = new FluentLayout { Dock = DockStyle.Fill, BackColor = Color.Transparent, ColumnCount = 3, RowCount = 6, Margin = Padding.Empty };
             connectionRows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 75));
             connectionRows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             connectionRows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 116));
             connectionRows.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
             connectionRows.RowStyles.Add(new RowStyle(SizeType.Absolute, 23));
+            connectionRows.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            connectionRows.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
             connectionRows.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
             connectionRows.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var mark = Brand.LoadImage();
@@ -563,7 +565,12 @@ namespace DevProxyApp
             var automaticStatusTip = new ToolTip();
             _autoAiStatus.TextChanged += (sender, e) => automaticStatusTip.SetToolTip(_autoAiStatus, _autoAiStatus.Text);
             _autoAiStatus.Disposed += (sender, e) => automaticStatusTip.Dispose();
-            connectionRows.Controls.Add(_autoAiStatus, 1, 3);
+            var recoveryToggle=BuildAutomaticRecoveryControls();
+            connectionRows.Controls.Add(recoveryToggle, 1, 3);
+            connectionRows.SetColumnSpan(recoveryToggle, 2);
+            connectionRows.Controls.Add(BuildRouteReadiness(), 1, 4);
+            connectionRows.SetColumnSpan(_routeReadinessRow, 2);
+            connectionRows.Controls.Add(_autoAiStatus, 1, 5);
             connectionRows.SetColumnSpan(_autoAiStatus, 2);
             connection.Controls.Add(connectionRows); apps.Controls.Add(connection, 0, 0);
             var tools = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
@@ -751,6 +758,30 @@ namespace DevProxyApp
             HandleCreated += (s,e) => FluentTheme.ApplyWindowCaption(this);
         }
 
+        private async void CompareFluentRoutes()
+        {
+            if (_preview || _nativeBusy) return;
+            string service = _probeService.Text;
+            _nativeBusy = true;
+            SetNativeButtonsEnabled(false);
+            _probeService.Enabled = false;
+            _antigravityReport.Text = "Сравниваем маршруты для " + service + "…";
+            try {
+                var routes = AutomaticAiRoute.ComparisonRoutes(ConfigManager.Instance);
+                var report = await System.Threading.Tasks.Task.Run(() => AutomaticAiRoute.CompareRoutes(routes, service));
+                if (!IsDisposed && !Disposing)
+                    _antigravityReport.Text = string.Join("\r\n\r\n", report) + "\r\n\r\nВход и работу модели проверьте в самом сервисе.";
+            } catch (Exception error) {
+                if (!IsDisposed && !Disposing) _antigravityReport.Text = BugReports.Clean(error.Message);
+            } finally {
+                _nativeBusy = false;
+                if (!IsDisposed && !Disposing) {
+                    SetNativeButtonsEnabled(true);
+                    _probeService.Enabled = true;
+                }
+            }
+        }
+
         private void CheckFluentProxy()
         {
             var config = ConfigManager.Instance;
@@ -777,6 +808,37 @@ namespace DevProxyApp
                     Logger.Log((probe.Available ? "[✓] " : "[-] ") + probe.Message);
                 })); } catch (InvalidOperationException) { }
             });
+        }
+
+        private void ShowProjectSupport()
+        {
+            using (var dialog = new Form {
+                Text = "Поддержать разработку Dagami", ClientSize = new Size(510, 188),
+                StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false
+            }) {
+                var body = new FlowLayoutPanel {
+                    Dock = DockStyle.Fill, Padding = new Padding(16), FlowDirection = FlowDirection.TopDown
+                };
+                body.Controls.Add(new Label {
+                    Text = "Если Dagami вам помогает, поддержите разработку донатом,\r\nрасскажите о проекте или поделитесь результатом проверки в чате.",
+                    AutoSize = true, Margin = new Padding(0, 0, 0, 12)
+                });
+                foreach (var entry in new[] {
+                    new[] { "Поддержать через CloudTips", Brand.DonateUrl },
+                    new[] { "Канал Dagami в Telegram", Brand.TelegramChannel },
+                    new[] { "Чат и техподдержка в Telegram", Brand.TelegramDiscussion }
+                }) {
+                    var link = new LinkLabel { Text = entry[0], Tag = entry[1], AutoSize = true, Margin = new Padding(0, 0, 0, 7) };
+                    link.LinkClicked += (sender, e) => OpenCommunityLink((string)link.Tag);
+                    body.Controls.Add(link);
+                }
+                var close = new Button { Text = "Закрыть", DialogResult = DialogResult.Cancel, AutoSize = true };
+                body.Controls.Add(close);
+                dialog.CancelButton = close;
+                dialog.Controls.Add(body);
+                ShowThemedDialog(dialog);
+            }
         }
 
         private void OpenCommunityLink(string address)

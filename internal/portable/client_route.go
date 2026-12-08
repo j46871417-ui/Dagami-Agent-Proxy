@@ -94,18 +94,18 @@ func (r *ClientRoute) checkService(ctx context.Context, service string, requireS
 			timeout = 7 * time.Second
 		}
 		attempt, cancel := context.WithTimeout(ctx, timeout)
-		status, err := probeHost(attempt, r.bridge, host)
+		status, failure := probeHost(attempt, r.bridge, host)
 		cancel()
 		var proxyStatus connectStatus
 		switch {
-		case errors.As(err, &proxyStatus):
+		case failure != nil && errors.As(failure, &proxyStatus):
 			if proxyStatus == 407 && r.bridge.proof != nil {
 				return errors.New("шлюз отклонил привязку устройства (HTTP 407). Добавьте действующий ключ Dagami заново")
 			}
 			return fmt.Errorf("прокси отклонил соединение с %s (HTTP %d)", host, proxyStatus)
-		case err != nil:
-			return fmt.Errorf("не удалось проверить HTTPS для %s", host)
-		case requireServiceStatus && (status == 403 || status == 451 || status >= 500):
+		case failure != nil:
+			return fmt.Errorf("%s: %s", host, failure.stage)
+		case requireServiceStatus && serviceRejected(status):
 			return fmt.Errorf("сервис %s ответил HTTP %d", host, status)
 		}
 	}
