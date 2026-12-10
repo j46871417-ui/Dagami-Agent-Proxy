@@ -1019,7 +1019,7 @@ namespace DevProxyApp
         private Label _benchStatusLabel;
         private Label _benchCatalogueStatus;
         private FluentButton _benchRunButton;
-        private FluentButton _benchBestButton;
+        private FluentButton _benchBestButton, _benchApplyButton;
         private FluentButton _benchRefreshButton;
         private CancellationTokenSource _benchCts;
         private bool _benchRunning;
@@ -1099,15 +1099,16 @@ namespace DevProxyApp
             _benchBestButton.Click += (s, e) => SelectBestProfile();
             buttonFlow.Controls.Add(_benchBestButton);
 
-            var toDnsBtn = new FluentButton {
-                Name = "BenchToDnsButton",
-                Text = "Настройки DNS →",
-                Width = 150,
+            _benchApplyButton = new FluentButton {
+                Name = "BenchApplySelectedButton",
+                Text = "Применить выбранный",
+                Enabled = false,
+                Width = 174,
                 Height = 38,
                 Margin = new Padding(8, 0, 0, 0)
             };
-            toDnsBtn.Click += (s, e) => ShowFluentPage(2);
-            buttonFlow.Controls.Add(toDnsBtn);
+            _benchApplyButton.Click += (s, e) => ApplyBenchProfile(_benchRows.Find(row => row.Selected));
+            buttonFlow.Controls.Add(_benchApplyButton);
 
             _benchRefreshButton = new FluentButton {
                 Name = "BenchRefreshButton",
@@ -1196,6 +1197,7 @@ namespace DevProxyApp
             }
             _benchTable.SetRows(_benchRows.OrderBy(row => row.Result != null && row.Result.Rank > 0 ? row.Result.Rank : int.MaxValue));
             _benchBestButton.Enabled = _benchHasFreshRun && CurrentBenchWinner() != null;
+            UpdateBenchSelectionAction();
         }
 
         private BenchProfileResult FindBenchResult(BenchProfile profile)
@@ -1224,6 +1226,7 @@ namespace DevProxyApp
             if (row == null) return;
             foreach (var r in _benchRows) r.Selected = (r.Id == row.Id);
             if (_benchTable != null) _benchTable.Invalidate();
+            UpdateBenchSelectionAction();
         }
 
         private void LoadBenchmarkHistory()
@@ -1284,6 +1287,7 @@ namespace DevProxyApp
             }
 
             _benchRunning = true;
+            UpdateBenchSelectionAction();
             _benchRunButton.Text = "Отмена";
             _benchRefreshButton.Enabled = false;
             _benchBestButton.Enabled = false;
@@ -1368,37 +1372,47 @@ namespace DevProxyApp
                 return;
             }
 
-            int presetIdx = -1;
-            for (int i = 0; i < BuiltInDnsPresets.Length - 1 && !winnerResult.Id.StartsWith("catalogue/", StringComparison.Ordinal); i++)
+            ApplyBenchProfile(_benchRows.Find(row => row.Result == winnerResult));
+        }
+
+        private static bool CanApplyBenchProfile(BenchRow row)
+        {
+            return row != null && !string.IsNullOrWhiteSpace(row.Profile.Template) &&
+                (row.Profile.IsCustom || row.Profile.Servers.Length > 0);
+        }
+
+        private void UpdateBenchSelectionAction()
+        {
+            _benchApplyButton.Enabled = !_benchRunning && CanApplyBenchProfile(_benchRows.Find(row => row.Selected));
+        }
+
+        private void ApplyBenchProfile(BenchRow row)
+        {
+            if (_preview || _nativeBusy || _routeChangeInProgress || _updatePreparing || _benchRunning ||
+                !CanApplyBenchProfile(row)) return;
+            try
             {
-                string presetSpec = BuiltInDnsPresets[i][1];
-                if (string.Equals(presetSpec, winnerResult.Template, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(presetSpec, winnerResult.Id, StringComparison.OrdinalIgnoreCase) ||
-                    (winnerResult.Servers != null && winnerResult.Servers.Length > 0 && presetSpec.Contains(winnerResult.Servers[0])) ||
-                    winnerResult.Name.IndexOf(BuiltInDnsPresets[i][0], StringComparison.OrdinalIgnoreCase) >= 0)
+                string spec = row.Profile.Template;
+                string provider = DnsProviders.MatchBuiltInProvider(row.Id);
+                if (provider != null)
                 {
-                    presetIdx = i;
-                    break;
+                    int index = Array.FindIndex(BuiltInDnsPresets, preset =>
+                        DnsProviders.MatchBuiltInProvider(preset[1]) == provider);
+                    if (index >= 0) spec = DnsDraftSpecForDisplay(index, spec);
+                }
+                if (TrySaveAppDns(spec, true, _benchStatusLabel))
+                {
+                    SyncDnsDraft();
+                    OnBenchRowClicked(row);
+                    _benchStatusLabel.Text = row.Name + " · настройки DNS для приложений сохранены.";
                 }
             }
-
-            if (presetIdx >= 0)
+            catch (Exception error)
             {
-                _dnsQuickPresetBox.SelectedIndex = presetIdx;
+                _benchStatusLabel.Text = "Не удалось применить DNS: " + BugReports.Clean(error.Message);
             }
-            else
-            {
-                _dnsQuickPresetBox.SelectedIndex = BuiltInDnsPresets.Length - 1;
-                _dnsCustomSource.Text = winnerResult.Template;
-            }
-
-            _dnsDraftEnabled.Checked = true;
-            SaveDnsPreference();
-            ShowFluentPage(2);
-            MessageBox.Show(this, "По результатам замера выбран лучший профиль:\r\n" + winnerResult.Name +
-                " (медиана: " + (winnerResult.MedianMs >= 0 ? winnerResult.MedianMs + " мс" : "—") + ", доступность: " + (int)(winnerResult.Availability * 100) + "%).\r\nНастройки сохранены.",
-                "Выбор лучшего DNS", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
+
     }
 #endif
 }

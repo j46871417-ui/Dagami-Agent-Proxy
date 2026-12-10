@@ -14,6 +14,7 @@ namespace DevProxyApp
         public readonly List<Process> Processes = new List<Process>();
         public LocalProxyBridge PrivateBridge;
         internal AiRoute PrivateRoute;
+        internal bool PrivateSupportsHttpsReserve;
         internal AntigravityModelLog ModelLog;
         internal LocalProxyBridge ModelBridge;
         internal AiRoute ModelRoute;

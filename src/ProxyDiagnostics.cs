@@ -199,7 +199,7 @@ namespace DevProxyApp {
 
   internal string Summary(int connectedNumber=0) {
    string summary="В списке "+Total+" · проверено "+Checked+"/"+_results.Length+" · ответили "+Responded+
-    " · подходят "+Passed+" · без ответа "+(Checked-Responded);
+    " · HTTPS прошли "+Passed+" · без ответа "+(Checked-Responded);
    if(connectedNumber!=0)return summary+" · подключён №"+connectedNumber;
    return SelectedNumber==0?summary:summary+" · выбран №"+SelectedNumber;
   }
@@ -282,7 +282,7 @@ namespace DevProxyApp {
 
   string Summary() {
    return "Публичные прокси · проверено "+checkedCount+"/"+results.Length+" · ответили "+responded+
-    " · подходят "+passed+" · без ответа "+(checkedCount-responded);
+    " · HTTPS прошли "+passed+" · без ответа "+(checkedCount-responded);
   }
  }
 

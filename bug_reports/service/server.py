@@ -69,6 +69,12 @@ class Reports:
               title TEXT NOT NULL, description TEXT NOT NULL, contact TEXT NOT NULL,
               version TEXT NOT NULL, platform TEXT NOT NULL, logs TEXT NOT NULL, image BLOB);
             CREATE INDEX IF NOT EXISTS reports_created ON reports(created);
+            CREATE TABLE IF NOT EXISTS route_statistics(
+              day INTEGER NOT NULL, version TEXT NOT NULL, service TEXT NOT NULL,
+              mode TEXT NOT NULL, outcome TEXT NOT NULL, transport TEXT NOT NULL,
+              duration TEXT NOT NULL, attempts INTEGER NOT NULL, probes_passed INTEGER NOT NULL,
+              apply_failures INTEGER NOT NULL,
+              PRIMARY KEY(day,version,service,mode,outcome,transport,duration));
             ''')
 
     @contextmanager
@@ -94,6 +100,40 @@ class Reports:
                 self.rates.popitem(last=False)
             if count >= limit:
                 raise Failure(429, 'Слишком много запросов. Повторите позже.')
+
+    def count_route_search(self, payload):
+        choices = {
+            'service': ('Gemini', 'Antigravity', 'Codex', 'Claude', 'Cursor', 'ChatGPT'),
+            'mode': ('manual', 'recovery'),
+            'outcome': ('applied', 'saved', 'no_match', 'apply_failed', 'cancelled', 'timeout',
+                        'configuration_changed', 'error'),
+            'transport': ('none', 'direct', 'dns', 'custom', 'managed', 'public'),
+            'duration': ('under_5s', '5_15s', '15_30s', '30_60s', 'over_60s'),
+        }
+        version = payload.get('version')
+        failures = payload.get('apply_failures')
+        passed = payload.get('passed_probe')
+        if (set(payload) != {'version', 'apply_failures', 'passed_probe', *choices}
+                or not isinstance(version, str)
+                or not re.fullmatch(r'[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}(?:-(?:alpha|beta|rc)(?:\.[0-9]{1,3})?)?', version)
+                or type(failures) is not int or not 0 <= failures <= 8
+                or type(passed) is not bool
+                or any(payload[key] not in options for key, options in choices.items())):
+            raise Failure(400, 'Некорректное событие подбора.')
+        day = int(time.time()) // 86400
+        dimensions = (day, version, *(payload[key] for key in choices))
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            present = db.execute("""
+                UPDATE route_statistics SET attempts=attempts+1, probes_passed=probes_passed+?,
+                  apply_failures=apply_failures+?
+                WHERE (day,version,service,mode,outcome,transport,duration)=(?,?,?,?,?,?,?)
+            """, (int(passed), failures, *dimensions))
+            if not present.rowcount:
+                if db.execute('SELECT count(*) FROM route_statistics WHERE day=?', (day,)).fetchone()[0] >= 4096:
+                    raise Failure(429, 'Достигнут дневной лимит групп статистики.')
+                db.execute('INSERT INTO route_statistics VALUES(?,?,?,?,?,?,?,1,?,?)',
+                           (*dimensions, int(passed), failures))
 
     def submit(self, payload):
         def field(name, maximum, minimum=0):
@@ -182,14 +222,14 @@ def handler(app):
             self.end_headers()
             self.wfile.write(data)
 
-        def body(self):
+        def body(self, maximum=MAX_BODY):
             if self.headers.get_content_type() != 'application/json' or self.headers.get('Transfer-Encoding'):
                 raise Failure(415, 'Ожидается JSON.')
             try:
                 length = int(self.headers.get('Content-Length', '-1'))
             except ValueError:
                 raise Failure(400, 'Некорректный размер запроса.')
-            if not 0 <= length <= MAX_BODY:
+            if not 0 <= length <= maximum:
                 raise Failure(413, 'Слишком большой отчёт.')
             self.connection.settimeout(15)
             try:
@@ -255,6 +295,10 @@ def handler(app):
                 raise Failure(403, 'Недопустимый источник запроса.')
             if method == 'GET' and path == API + '/health':
                 return self.reply(200, {'ok': True})
+            if method == 'POST' and path == API + '/route-statistics':
+                app.rate(('route-statistics', ''), 240, 60)
+                app.count_route_search(self.body(1024))
+                return self.reply(202, {'ok': True})
             # Trust only the nginx-supplied header; the service binds loopback.
             ip = self.headers.get('X-Real-IP', self.client_address[0])
             if method == 'POST' and path == API + '/reports':
@@ -286,6 +330,19 @@ def handler(app):
                     with app.lock:
                         app.sessions.pop(token, None)
                     return self.reply(200, {'ok': True}, cookie=self.cookie('', 0))
+                if method == 'GET' and path == API + '/admin/route-statistics':
+                    day = int(time.time()) // 86400
+                    with app.connect() as db:
+                        rows = db.execute("""
+                            SELECT version,service,mode,outcome,transport,duration,
+                              sum(attempts) AS attempts,sum(probes_passed) AS probes_passed,
+                              sum(apply_failures) AS apply_failures
+                            FROM route_statistics WHERE day BETWEEN ? AND ?
+                            GROUP BY version,service,mode,outcome,transport,duration
+                            ORDER BY attempts DESC,version,service,mode,outcome,transport,duration LIMIT 1001
+                        """, (day-29, day)).fetchall()
+                    return self.reply(200, {'days': 30, 'truncated': len(rows)>1000,
+                                            'groups': [dict(row) for row in rows[:1000]]})
                 if method == 'GET' and path == API + '/admin/reports':
                     query = parse_qs(split.query)
                     status = query.get('status', [''])[0]

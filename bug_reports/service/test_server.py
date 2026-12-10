@@ -64,6 +64,23 @@ class Checks(unittest.TestCase):
         self.cookie = headers['Set-Cookie'].split(';')[0]; self.csrf = data['csrf']
         return headers
 
+    def test_route_statistics_aggregates_and_rejects_extra_fields(self):
+        event = dict(version='0.8.5-beta', service='Codex', mode='manual', transport='public',
+                     outcome='applied', duration='5_15s', apply_failures=1, passed_probe=True)
+        self.assertEqual(self.request('/route-statistics', dict(event, ip='192.0.2.8'))[0], 400)
+        self.assertEqual(self.request('/route-statistics', dict(event, apply_failures=True))[0], 400)
+        self.assertEqual(self.request('/route-statistics', dict(event, version='fixture private'))[0], 400)
+        self.assertEqual(self.request('/route-statistics', dict(event, version='x'*1024))[0], 413)
+        for _ in range(2):
+            self.assertEqual(self.request('/route-statistics', event)[0], 202)
+        self.assertEqual(self.request('/admin/route-statistics')[0], 401)
+        self.login()
+        status, data, _ = self.request('/admin/route-statistics')
+        self.assertEqual(status, 200)
+        self.assertEqual(data['groups'], [dict(
+            version='0.8.5-beta', service='Codex', mode='manual', transport='public', outcome='applied',
+            duration='5_15s', attempts=2, apply_failures=2, probes_passed=2)])
+
     def test_submit_private_view_image_and_status(self):
         payload = self.payload(True)
         self.assertEqual(self.request('/reports', payload)[0], 201)

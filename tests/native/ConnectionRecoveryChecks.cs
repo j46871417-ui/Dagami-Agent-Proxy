@@ -56,6 +56,38 @@ class ConnectionRecoveryChecks {
    }
   } finally {instance.SetValue(null,previous);}
  }
+ static void CheckNetworkRoutes(string root) {
+  var assembly=typeof(ConfigManager).Assembly;
+  var keyFn=assembly.GetType("DevProxyApp.WindowsNetworkProfile").GetMethod("Key",BindingFlags.Static|BindingFlags.NonPublic);
+  var a=Guid.NewGuid();
+  var b=Guid.NewGuid();
+  Func<Guid[],string> key=ids=>(string)keyFn.Invoke(null,new object[]{ids});
+  Assert(key(new[]{a,b})==key(new[]{b,a,b})&&key(new[]{a})!=key(new[]{b})&&key(new Guid[0])==null,
+   "Network keys depend on enumeration order or mix separate networks");
+  var route=assembly.GetType("DevProxyApp.AiRoute");
+  Func<string,object> make=proxy=>Activator.CreateInstance(route,Private,null,new object[]{"Fixture",proxy,null,false},null);
+  var remember=typeof(ConfigManager).GetMethod("RememberNetworkRoute",Private);
+  var read=typeof(ConfigManager).GetMethod("VerifiedNetworkRoute",Private);
+  var folder=Path.Combine(root,"network-memory");
+  var config=Config(folder);
+  var vpn=Guid.NewGuid();
+  string home=key(new[]{a,vpn}),mobile=key(new[]{b,vpn});
+  const string homeProxy="http://fixture:private-test-password@127.0.0.1:8101";
+  const string mobileProxy="http://127.0.0.1:8102";
+  remember.Invoke(config,new[]{home,"Codex",(object)false,make(homeProxy)});
+  remember.Invoke(config,new[]{mobile,"Codex",(object)false,make(mobileProxy)});
+  Assert(!File.ReadAllText(Path.Combine(folder,"config.json")).Contains("private-test-password"),
+   "Network route credentials were stored in plaintext");
+  var copy=Config(folder);copy.Load();
+  Func<string,string,bool,object> saved=(network,service,windows)=>read.Invoke(copy,new object[]{network,service,windows});
+  var proxyField=route.GetField("Proxy",Private);
+  foreach(var phase in new[]{Tuple.Create(home,homeProxy),Tuple.Create(mobile,mobileProxy),Tuple.Create(home,homeProxy)})
+   Assert((string)proxyField.GetValue(saved(phase.Item1,"Codex",false))==phase.Item2,
+    "Home → mobile → home selected the wrong saved route with the same VPN active");
+  Assert(saved(home,"Codex",true)==null&&saved(home,"Gemini",false)==null&&saved(null,"Codex",false)==null,
+   "Network memory leaked into another service or scope");
+ }
+
  [STAThread]
  static int Main(string[] args){
   if(args.Length>=2&&args[0]=="--fixture-antigravity-route"){
@@ -65,6 +97,7 @@ class ConnectionRecoveryChecks {
   }
   string root=Path.Combine(Path.GetTempPath(),"Dagami-recovery-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
   try {
+   CheckNetworkRoutes(root);
    var invalidConfig=Config(Path.Combine(root,"invalidConfig"));
    File.WriteAllText(Path.Combine(root,"invalidConfig","config.json"),"{\"last_proxy_protected\":\"invalidConfig-base64\",\"use_proxy\":true,\"use_dagami_dns\":false}");
    invalidConfig.Load();bool refused=false;try{string invalidRoute=invalidConfig.EffectiveProxy;}catch(IOException){refused=true;}

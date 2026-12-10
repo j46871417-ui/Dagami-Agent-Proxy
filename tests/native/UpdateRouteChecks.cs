@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq.Expressions;
 using System.Net;
 using System.Reflection;
 using System.Threading;
@@ -12,12 +13,10 @@ class UpdateRouteChecks {
  static void Assert(bool value,string message){checks++;if(!value)throw new Exception(message);}
  static void CheckSystemServices(Type chooser) {
   var flags=BindingFlags.Static|BindingFlags.NonPublic;
-  var systemService=chooser.GetMethod("WindowsService",flags);
   var checksFor=chooser.GetMethod("Checks",flags);
   string pac=SelectiveProxyRules.BuiltInPac(53200);
-  foreach(string service in new[]{"Codex","Gemini","Antigravity","Claude","Cursor"}) {
-   string selected=(string)systemService.Invoke(null,new object[]{service});
-   var checks=(Array)checksFor.Invoke(null,new object[]{selected});
+  foreach(string service in new[]{"Codex","Gemini","Antigravity","Claude","Cursor","ChatGPT"}) {
+   var checks=(Array)checksFor.Invoke(null,new object[]{service});
    var hosts=new List<string>();
    foreach(var check in checks) {
     string host=(string)check.GetType().GetField("Host",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(check);
@@ -27,9 +26,36 @@ class UpdateRouteChecks {
      if(pac.Contains("dnsDomainIs(host, \"."+domain+"\")")) {routed=true;break;}
     Assert(routed||pac.Contains("host === \""+host+"\""),"Windows PAC omits "+host+" for "+service);
    }
-   Assert(hosts.Count>0&&(service!="Codex"||hosts.Contains("api.openai.com")&&hosts.Contains("chatgpt.com")),
+   Assert(hosts.Count>0&&(service!="Codex"||hosts.Contains("api.openai.com")&&!hosts.Contains("chatgpt.com")),
     "System mode lost the probes for "+service);
   }
+ }
+
+ static void CheckAllServiceCoverage(Assembly assembly) {
+  const BindingFlags methods=BindingFlags.Static|BindingFlags.NonPublic;
+  const BindingFlags instance=BindingFlags.Instance|BindingFlags.NonPublic;
+  var coverage=assembly.GetType("DevProxyApp.AiServiceCoverage");
+  var check=coverage.GetMethod("Check",methods);
+  Func<string[],object> result=services=>check.Invoke(null,new object[]{
+   new Func<string,CancellationToken,string>((name,token)=>Array.IndexOf(services,name)>=0?null:"fixture rejected"),CancellationToken.None});
+  var baseline=result(new[]{"Gemini","Codex"});
+  var worse=result(new[]{"Codex","Claude","ChatGPT"});
+  var better=result(new[]{"Gemini","Codex","Claude"});
+  var preserves=coverage.GetMethod("Preserves",instance);
+  Assert(!(bool)preserves.Invoke(worse,new[]{baseline})&&(bool)preserves.Invoke(better,new[]{baseline}),
+   "Higher coverage was allowed to drop an already working service");
+  var routeType=assembly.GetType("DevProxyApp.AiRoute");
+  var routes=Array.CreateInstance(routeType,2);
+  for(int i=0;i<routes.Length;i++)routes.SetValue(Activator.CreateInstance(routeType,instance,null,
+   new object[]{"fixture","http://127.0.0.1:"+(53241+i),null,false},null),i);
+  var route=Expression.Parameter(routeType);
+  var tokenParameter=Expression.Parameter(typeof(CancellationToken));
+  var callback=Expression.Lambda(typeof(Func<,,>).MakeGenericType(routeType,typeof(CancellationToken),coverage),
+   Expression.Condition(Expression.ReferenceEqual(route,Expression.Constant(routes.GetValue(0),routeType)),
+    Expression.Constant(worse,coverage),Expression.Constant(better,coverage)),route,tokenParameter).Compile();
+  var found=(Array)coverage.GetMethod("Find",methods).Invoke(null,new object[]{routes,baseline,callback,CancellationToken.None});
+  Assert(found.Length==1&&ReferenceEquals(found.GetValue(0).GetType().GetField("Route",instance).GetValue(found.GetValue(0)),routes.GetValue(1)),
+   "Coverage selection did not preserve existing access and retain the partial improvement");
  }
 
  static void CheckWindowsProxyVerification(Type chooser) {
@@ -106,6 +132,7 @@ class UpdateRouteChecks {
  static void Main(){try{
   var assembly=typeof(ManagedAccess).Assembly;
   CheckSystemServices(assembly.GetType("DevProxyApp.AutomaticAiRoute"));
+  CheckAllServiceCoverage(assembly);
   var owned=assembly.GetType("DevProxyApp.WindowsSelectiveProxy").GetMethod("IsOwned",BindingFlags.Static|BindingFlags.NonPublic);
   Func<string,string,string,bool> matches=(current,previous,pending)=>(bool)owned.Invoke(null,new object[]{current,previous,pending});
   Assert(!matches("fixture",null,null),"Foreign PAC claimed without ownership record");
@@ -127,6 +154,18 @@ class UpdateRouteChecks {
   try{run(()=>{throw new OperationCanceledException();},persist);}catch(OperationCanceledException){rejected=true;}
   Assert(rejected&&string.Join(",",steps)=="dns,proxy,restore-proxy,restore-dns",
    "A deadline during system verification committed the new route or skipped rollback");
+  steps.Clear();rejected=false;
+  var guard=assembly.GetType("DevProxyApp.WindowsNetworkProfile").GetMethod("RequireCurrent",BindingFlags.Static|BindingFlags.NonPublic);
+  string activeNetwork="home";
+  var validate=(Action<string,Func<string>>)Delegate.CreateDelegate(typeof(Action<string,Func<string>>),guard);
+  validate("home",()=>activeNetwork);
+  try {
+   run(()=>{steps.Add("verify-system");activeNetwork="mobile";return Task.FromResult<string>(null);},
+    ()=>{validate("home",()=>activeNetwork);persist();});
+  } catch(IOException error){rejected=error.GetType().Name=="AutomaticNetworkChangedException";}
+  Assert(rejected&&string.Join(",",steps)=="dns,proxy,verify-system,restore-proxy,restore-dns",
+   "A Wi-Fi to mobile switch before commit persisted the staged route or skipped rollback");
+  validate("mobile",()=>activeNetwork);
   steps.Clear();rejected=false;
   try{run(()=>Task.FromResult<string>(null),()=>{throw new IOException("disk locked");});}catch(IOException){rejected=true;}
   Assert(rejected&&steps.Contains("restore-dns")&&!steps.Contains("save"),"Save failure left system settings behind");

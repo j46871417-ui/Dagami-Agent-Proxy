@@ -1,6 +1,7 @@
 using System;
 
 using System.IO;
+using System.Linq;
 
 using System.Net;
 
@@ -752,6 +753,37 @@ namespace DevProxyApp
         private readonly object _routeSwitchLock = new object();
         private readonly List<LocalProxyBridge> _retiredRoutes = new List<LocalProxyBridge>();
         private LocalProxyBridge _nextRoute;
+        private volatile Dictionary<string,LocalProxyBridge> _domainWorkers;
+        internal AiRoutePlan RoutingPlan { get; private set; }
+
+        internal void SetRoutePlan(AiRoutePlan plan,Dictionary<string,LocalProxyBridge> workers) {
+            foreach(var worker in workers.Values.Distinct()) {
+                worker._listener.Stop();
+                worker.BoundPort=BoundPort;
+            }
+            RoutingPlan=plan;
+            _domainWorkers=workers;
+        }
+
+        private bool HasRouteConnections() {
+            lock(_connectionLock)if(_connections.Count!=0)return true;
+            var workers=_domainWorkers;
+            return workers!=null&&workers.Values.Any(worker=>worker.HasRouteConnections());
+        }
+
+        private void SetPublishedPort(int port) {
+            BoundPort=port;
+            var workers=_domainWorkers;
+            if(workers!=null)foreach(var worker in workers.Values)worker.BoundPort=port;
+        }
+
+        internal LocalProxyBridge WorkerForHost(string host) {
+            var workers=_domainWorkers;
+            if(workers==null)return null;
+            string group=AiRoutePlan.GroupForHost(host);
+            LocalProxyBridge worker;
+            return group!=null&&workers.TryGetValue(group,out worker)?worker:null;
+        }
 
         internal LocalProxyBridge CurrentRoute {
             get { lock(_routeSwitchLock)return _nextRoute??this; }
@@ -762,7 +794,7 @@ namespace DevProxyApp
                 if(!_running||next==null||!next._running||next==this)return false;
                 for(int i=_retiredRoutes.Count-1;i>=0;i--) {
                     var worker=_retiredRoutes[i];
-                    lock(worker._connectionLock)if(worker._connections.Count!=0)continue;
+                    if(worker.HasRouteConnections())continue;
                     worker.Dispose();
                     _retiredRoutes.RemoveAt(i);
                 }
@@ -771,7 +803,7 @@ namespace DevProxyApp
                 // Keep the published port, PAC and established streams. The
                 // new worker only accepts sockets passed to it by this listener.
                 next._listener.Stop();
-                next.BoundPort=BoundPort;
+                next.SetPublishedPort(BoundPort);
                 if(_nextRoute!=null)_retiredRoutes.Add(_nextRoute);
                 _nextRoute=next;
                 return true;
@@ -786,7 +818,7 @@ namespace DevProxyApp
             }
         }
 
-        private void QueueClient(TcpClient client) {
+        private void QueueClient(TcpClient client,ParsedConnection parsed=null) {
             if(!_connectionSlots.Wait(0)) {
                 try {
                     var stream=client.GetStream();
@@ -798,7 +830,7 @@ namespace DevProxyApp
             }
             try {
                 TrackConnection(client);
-                if(!ThreadPool.QueueUserWorkItem(HandleConnection,client))
+                if(!ThreadPool.QueueUserWorkItem(HandleConnection,(object)parsed??client))
                     throw new IOException("Не удалось поставить соединение в очередь.");
             } catch {CloseConnection(client);_connectionSlots.Release();}
         }
@@ -1176,6 +1208,61 @@ namespace DevProxyApp
 
         }
 
+        private sealed class ParsedConnection {
+            internal TcpClient Client;
+            internal byte[] Buffer;
+            internal int TotalRead,BodyOffset,PeerPid;
+            internal string Header,Method,Target;
+            internal Uri Destination;
+        }
+
+        private static ParsedConnection ReadConnection(TcpClient client,NetworkStream clientStream,int peerPid) {
+            byte[] buffer = new byte[16384];
+
+            int totalRead = 0;
+
+            int headerEnd = -1;
+
+            while (totalRead < buffer.Length)
+
+            {
+
+                int r = clientStream.Read(buffer, totalRead, buffer.Length - totalRead);
+
+                if (r <= 0) break;
+
+                totalRead += r;
+
+                string curr = Encoding.ASCII.GetString(buffer, 0, totalRead);
+
+                headerEnd = curr.IndexOf("\r\n\r\n");
+
+                if (headerEnd >= 0) break;
+
+            }
+
+            if (headerEnd < 0)return null;
+
+            int bodyOffset = headerEnd + 4;
+
+            string headerText = Encoding.ASCII.GetString(buffer, 0, bodyOffset);
+
+            string firstLine = headerText.Substring(0, headerText.IndexOf("\r\n"));
+
+            string[] parts = firstLine.Split(' ');
+
+            if (parts.Length < 3)return null;
+
+            string method = parts[0];
+
+            string target = parts[1];
+
+            Uri requestDestination=HttpDestination(method,target,headerText);
+
+            return new ParsedConnection {Client=client,Buffer=buffer,TotalRead=totalRead,BodyOffset=bodyOffset,
+                PeerPid=peerPid,Header=headerText,Method=method,Target=target,Destination=requestDestination};
+        }
+
         private void HandleConnection(object state)
 
         {
@@ -1183,7 +1270,8 @@ namespace DevProxyApp
             Interlocked.Increment(ref _activeConnections);
             Interlocked.Increment(ref _totalConnections);
 
-            TcpClient client = (TcpClient)state;
+            var parsed=state as ParsedConnection;
+            TcpClient client=parsed==null?(TcpClient)state:parsed.Client;
 
             TcpClient upstream = null;
 
@@ -1194,6 +1282,7 @@ namespace DevProxyApp
             bool tunnelEstablished = false;
 
             bool relaying = false;
+            bool handedOff=false;
 
             var elapsed = Stopwatch.StartNew();
 
@@ -1206,54 +1295,26 @@ namespace DevProxyApp
                 NetworkStream clientStream = client.GetStream();
 
                 clientStream.ReadTimeout = 15000;
-                int peerPid;
-                if(!LoopbackPeer.IsCurrentUser(client, out peerPid)) {
+                int peerPid=parsed==null?0:parsed.PeerPid;
+                if(parsed==null&&!LoopbackPeer.IsCurrentUser(client, out peerPid)) {
                     byte[] forbidden=Encoding.ASCII.GetBytes("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
                     clientStream.Write(forbidden,0,forbidden.Length);return;
                 }
 
-                byte[] buffer = new byte[16384];
-
-                int totalRead = 0;
-
-                int headerEnd = -1;
-
-                while (totalRead < buffer.Length)
-
-                {
-
-                    int r = clientStream.Read(buffer, totalRead, buffer.Length - totalRead);
-
-                    if (r <= 0) break;
-
-                    totalRead += r;
-
-                    string curr = Encoding.ASCII.GetString(buffer, 0, totalRead);
-
-                    headerEnd = curr.IndexOf("\r\n\r\n");
-
-                    if (headerEnd >= 0) break;
-
+                if(parsed==null)parsed=ReadConnection(client,clientStream,peerPid);
+                if(parsed==null)return;
+                byte[] buffer=parsed.Buffer;
+                int totalRead=parsed.TotalRead,bodyOffset=parsed.BodyOffset;
+                string headerText=parsed.Header,method=parsed.Method,target=parsed.Target;
+                Uri requestDestination=parsed.Destination;
+                var worker=WorkerForHost(requestDestination.Host);
+                if(worker!=null) {
+                    // Carry the validated request and every byte already read to the new owner.
+                    worker.QueueClient(client,parsed);
+                    lock(_connectionLock)_connections.Remove(client);
+                    handedOff=true;
+                    return;
                 }
-
-                if (headerEnd < 0) { client.Close(); return; }
-
-                int bodyOffset = headerEnd + 4;
-
-                string headerText = Encoding.ASCII.GetString(buffer, 0, bodyOffset);
-
-                string firstLine = headerText.Substring(0, headerText.IndexOf("\r\n"));
-
-                string[] parts = firstLine.Split(' ');
-
-                if (parts.Length < 3) { client.Close(); return; }
-
-                string method = parts[0];
-
-                string target = parts[1];
-
-                Uri requestDestination=HttpDestination(method,target,headerText);
-
                 if(method=="GET" && target=="/dagami-health" && requestDestination.Host=="127.0.0.1" && requestDestination.Port==BoundPort) {
                     bool reachable=_routeHealth.Check(()=>ConnectionDiagnostics.Check(BoundPort).Available);
                     byte[] health=Encoding.ASCII.GetBytes("{\"dagami\":true,\"transportReachable\":"+(reachable?"true":"false")+",\"scope\":\"userinfo-route-only\"}");
@@ -1741,7 +1802,8 @@ namespace DevProxyApp
 
             finally {
 
-                if (!relaying) { CloseConnection(client); CloseConnection(upstream); _connectionSlots.Release(); }
+                if(handedOff)_connectionSlots.Release();
+                else if(!relaying) {CloseConnection(client);CloseConnection(upstream);_connectionSlots.Release();}
 
                 Interlocked.Decrement(ref _activeConnections);
 
@@ -2166,8 +2228,9 @@ namespace DevProxyApp
                 _retiredRoutes.Clear();
             }
 
+            var workers=_domainWorkers;
+            if(workers!=null)foreach(var worker in workers.Values.Distinct())worker.Dispose();
             TcpClient[] connections;
-
             lock (_connectionLock) { connections = new TcpClient[_connections.Count]; _connections.CopyTo(connections); _connections.Clear(); _modelTunnels.Clear(); }
 
             foreach (var client in connections) try { client.Close(); } catch { }
@@ -2342,9 +2405,9 @@ namespace DevProxyApp
         const string AntigravityLaunchRouteKey = "AntigravityLaunch";
         internal AiRoute VerifiedAiRoute(string service) {
             string[] record;
-            if(!_verifiedAiRoutes.TryGetValue(service,out record)||record==null||(record.Length!=3&&record.Length!=4))return null;
+            if(!_verifiedAiRoutes.TryGetValue(service,out record)||record==null||(record.Length<3||record.Length>5))return null;
             return new AiRoute("Последний рабочий маршрут",record[0],record[1],record[2]=="public") {
-                ProfileDns=record.Length==4?(bool?)(record[3]=="profile-dns"):null
+                ProfileDns=record.Length>=4&&record[3]!=null?(bool?)(record[3]=="profile-dns"):null
             };
         }
         internal void RememberVerifiedAiRoute(string service,AiRoute route) {
@@ -2355,6 +2418,36 @@ namespace DevProxyApp
                 :new[]{route.Proxy,route.Dns,access};
             _verifiedAiRoutes=updated;
         }
+        const string NetworkRoutePrefix = "network:";
+        static string NetworkRouteKey(string network,string service,bool systemProxy) {
+            return NetworkRoutePrefix+network+":"+(systemProxy?"windows:":"app:")+service;
+        }
+
+        internal AiRoute VerifiedNetworkRoute(string network,string service,bool systemProxy) {
+            if(network==null)return null;
+            var route=VerifiedAiRoute(NetworkRouteKey(network,service,systemProxy));
+            return route==null?null:new AiRoute("Последний рабочий маршрут этой сети",route.Proxy,route.Dns,route.PublicProxy) {
+                ProfileDns=route.ProfileDns
+            };
+        }
+
+        internal void RememberNetworkRoute(string network,string service,bool systemProxy,AiRoute route) {
+            if(network==null)return;
+            ChangeConnection(cfg=>{
+                string key=NetworkRouteKey(network,service,systemProxy);
+                var updated=new Dictionary<string,string[]>(cfg._verifiedAiRoutes);
+                updated[key]=new[]{route.Proxy,route.Dns,route.PublicProxy?"public":"",
+                    (route.ProfileDns??cfg.UsesProfileDns(route.Proxy,route.Dns))?"profile-dns":"",
+                    DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+                long ticks;
+                var stale=updated.Where(entry=>entry.Key!=key&&entry.Key.StartsWith(NetworkRoutePrefix,StringComparison.Ordinal))
+                    .OrderByDescending(entry=>entry.Value!=null&&entry.Value.Length==5&&
+                        long.TryParse(entry.Value[4],out ticks)?ticks:0).Skip(31).Select(entry=>entry.Key).ToArray();
+                foreach(string old in stale)updated.Remove(old);
+                cfg._verifiedAiRoutes=updated;
+            });
+        }
+
         internal bool HasAntigravityLaunchRoute {
             get { return _verifiedAiRoutes.ContainsKey(AntigravityLaunchRouteKey); }
         }
@@ -4887,7 +4980,7 @@ namespace DevProxyApp
                     var route=ConfigManager.Instance;
                     string upstream=route.EffectiveProxy,dns=route.UseDagamiDns?route.DnsHost:null;
                     pendingBridge=AppProxyPolicy.CreateGeminiBridge(target,route.UseProxy,upstream,dns,
-                        route.UsesProfileDns(upstream,dns),route.HttpsReserveFor(upstream,route.PublicProxySelected));
+                        route.UsesProfileDns(upstream,dns),SessionHttpsReserve(route,upstream,route.PublicProxySelected));
                     if(pendingBridge!=null)localProxy="http://127.0.0.1:"+pendingBridge.BoundPort;
                 }
 
@@ -5008,6 +5101,7 @@ namespace DevProxyApp
                 if (!reuse && session.ModelLog != null) RememberAntigravityReport(session);
                 if(pendingBridge!=null) {
                     session.PrivateBridge=pendingBridge;pendingBridge=null;
+                    session.PrivateSupportsHttpsReserve=gemini;
                     session.PrivateRoute=launchRoute??new AiRoute("Маршрут приложения",config.EffectiveProxy,
                         config.UseDagamiDns?config.DnsHost:null,config.PublicProxySelected);
                 }

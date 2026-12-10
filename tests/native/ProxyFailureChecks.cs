@@ -862,26 +862,17 @@ class ProxyFailureChecks {
   var assembly=typeof(LocalProxyBridge).Assembly;
   var routeType=assembly.GetType("DevProxyApp.AiRoute");
   var rules=assembly.GetType("DevProxyApp.AiRouteExclusions");
-  var rejected=Activator.CreateInstance(rules,true);
   Func<string,string,object> route=(proxy,dns)=>Activator.CreateInstance(routeType,hidden,null,new object[]{"fixture",proxy,dns,false},null);
   var original=route("http://user:old@proxy.fixture.invalid:8080","dns.dagami.ru");
   var alternateDns=route("http://user:old@proxy.fixture.invalid:8080","dns.geohide.ru");
   var otherProxy=route("http://other.fixture.invalid:8080","DAGAMI.RU.");
   var disguised=route("socks5://PROXY.fixture.invalid:8080","dns.geohide.ru");
-  var allow=rules.GetMethod("Allows",hidden);
-  var reject=rules.GetMethod("Reject",hidden);
   var matches=rules.GetMethod("MatchesRetry",hidden);
-  reject.Invoke(rejected,new[]{original,(object)true});
-  Assert(!(bool)allow.Invoke(rejected,new[]{original})&&(bool)allow.Invoke(rejected,new[]{alternateDns}),
-   "DNS veto did not isolate one route");
   Assert((bool)matches.Invoke(null,new[]{alternateDns,original,(object)true})&&
    !(bool)matches.Invoke(null,new[]{otherProxy,original,(object)true}),"DNS retry switched upstream");
   Assert((bool)matches.Invoke(null,new[]{otherProxy,original,(object)false})&&
    !(bool)matches.Invoke(null,new[]{disguised,original,(object)false}),"Proxy retry lost DNS or reused the same endpoint");
-  reject.Invoke(rejected,new[]{original,(object)false});
-  Assert(!(bool)allow.Invoke(rejected,new[]{disguised})&&(bool)allow.Invoke(rejected,new[]{otherProxy}),
-   "Proxy veto did not cover other protocols or affected an unrelated endpoint");
-  Assert((bool)allow.Invoke(Activator.CreateInstance(rules,true),new[]{original}),"Veto leaked to a different session");
+  Assert((bool)matches.Invoke(null,new[]{original,null,(object)false}),"A targeted retry affected a subsequent full search");
   var chooser=assembly.GetType("DevProxyApp.AutomaticAiRoute");
   var selection=chooser.GetMethod("Select",hidden);
   var list=(IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(routeType));
@@ -889,10 +880,11 @@ class ProxyFailureChecks {
   var probeType=typeof(Func<,,>).MakeGenericType(routeType,typeof(CancellationToken),typeof(string));
   var arguments=new[]{Expression.Parameter(routeType),Expression.Parameter(typeof(CancellationToken))};
   var probe=Expression.Lambda(probeType,Expression.Constant(null,typeof(string)),arguments).Compile();
-  var predicate=Delegate.CreateDelegate(typeof(Predicate<>).MakeGenericType(routeType),rejected,allow);
+  var predicate=Expression.Lambda(typeof(Predicate<>).MakeGenericType(routeType),
+   Expression.Call(matches,arguments[0],Expression.Constant(original,routeType),Expression.Constant(false)),arguments[0]).Compile();
   var pick=(Func<string>)(()=> "http://proxy.fixture.invalid:8080");
   var result=selection.Invoke(null,new object[]{list,probe,pick,null,null,CancellationToken.None,null,null,null,false,predicate});
-  Assert(result.GetType().GetField("Route",hidden).GetValue(result)==null,"Public or configured route bypassed the veto");
+  Assert(result.GetType().GetField("Route",hidden).GetValue(result)==null,"Public or configured route bypassed the targeted retry");
 
   var runtime=assembly.GetType("DevProxyApp.ApplicationRuntime");
   var discovery=(Array)runtime.GetMethod("LocalProxyCandidates",hidden).Invoke(null,
@@ -903,6 +895,22 @@ class ProxyFailureChecks {
    var endpoint=new Uri((string)routeType.GetField("Proxy",hidden).GetValue(selected));
    Assert(endpoint.IsLoopback&&endpoint.Port!=10808,"Discovery included a remote endpoint or Dagami's own port");
   }
+
+  var openCandidates=runtime.GetMethod("OpenLocalProxyCandidates",hidden);
+  var localType=discovery.GetType().GetElementType();
+  var listener=new System.Net.Sockets.TcpListener(IPAddress.Loopback,0);
+  listener.Start();
+  try {
+   int localPort=((IPEndPoint)listener.LocalEndpoint).Port;
+   var reachable=Activator.CreateInstance(localType,hidden,null,new[]{null,route("http://127.0.0.1:"+localPort,null)},null);
+   var nonLoopback=Activator.CreateInstance(localType,hidden,null,new[]{null,route("http://192.0.2.1:8080",null)},null);
+   var listToProbe=Array.CreateInstance(localType,2);
+   listToProbe.SetValue(nonLoopback,0);
+   listToProbe.SetValue(reachable,1);
+   var open=(Array)openCandidates.Invoke(null,new object[]{listToProbe,CancellationToken.None});
+   Assert(open.Length==1&&ReferenceEquals(open.GetValue(0),reachable),
+    "Local discovery did not keep a reachable loopback proxy or tried a remote address");
+  } finally {listener.Stop();}
 
   var request=new SystemDnsRequest{JobId=Guid.NewGuid().ToString("N"),Operation="SwitchUpstream",
    ExpectedDnsState=Guid.NewGuid().ToString("N"),ExpectedUpstreamSpec="dns.dagami.ru",CustomUpstreamSpec="dns.geohide.ru"};
@@ -1041,7 +1049,67 @@ class ProxyFailureChecks {
   }
  }
 
+ static void CheckSplitAiBridge() {
+  var assembly=typeof(LocalProxyBridge).Assembly;
+  const BindingFlags members=BindingFlags.Instance|BindingFlags.Static|BindingFlags.NonPublic;
+  var planType=assembly.GetType("DevProxyApp.AiRoutePlan");
+  var routeType=assembly.GetType("DevProxyApp.AiRoute");
+  var coverageType=assembly.GetType("DevProxyApp.AiServiceCoverage");
+  var candidateType=coverageType.GetNestedType("Candidate",BindingFlags.NonPublic);
+  var listeners=Enumerable.Range(0,3).Select(_=>new TcpListener(IPAddress.Loopback,0)).ToArray();
+  foreach(var listener in listeners)listener.Start();
+  try {
+   Func<int,object> route=index=>Activator.CreateInstance(routeType,members,null,new object[]{
+    "loopback fixture "+index,"http://127.0.0.1:"+((IPEndPoint)listeners[index].LocalEndpoint).Port,null,false},null);
+   Func<string[],object> coverage=failures=>Activator.CreateInstance(coverageType,members,null,new object[]{failures},null);
+   var baseline=coverage(new[]{"fixture","fixture","fixture","fixture",null,"fixture"});
+   var candidates=Array.CreateInstance(candidateType,2);
+   candidates.SetValue(Activator.CreateInstance(candidateType,members,null,new[]{route(1),
+    coverage(new[]{"fixture","fixture",null,"fixture","fixture",null})},null),0);
+   candidates.SetValue(Activator.CreateInstance(candidateType,members,null,new[]{route(2),
+    coverage(new[]{"fixture","fixture","fixture",null,"fixture","fixture"})},null),1);
+   var plan=planType.GetMethod("Improve",members).Invoke(null,new[]{route(0),null,baseline,candidates});
+   Assert(plan!=null,"Complementary partial candidates did not produce one route plan");
+   var expected=planType.GetField("Expected",members).GetValue(plan);
+   Assert((int)coverageType.GetProperty("Count",members).GetValue(expected,null)==4,
+    "The plan lost a working service or incorrectly counted partial coverage");
+   var group=planType.GetMethod("GroupForHost",members);
+   Assert(Equals(group.Invoke(null,new object[]{"accounts.google.com"}),group.Invoke(null,new object[]{"gemini.google.com"}))&&
+          Equals(group.Invoke(null,new object[]{"auth.openai.com"}),group.Invoke(null,new object[]{"chatgpt.com"})),
+          "Shared login and service hosts were assigned different groups");
+   using(var bridge=(LocalProxyBridge)planType.GetMethod("Start",members).Invoke(plan,new object[]{CancellationToken.None})) {
+    foreach(var item in new[]{Tuple.Create("api.openai.com",1),Tuple.Create("chatgpt.com",1),
+     Tuple.Create("api.anthropic.com",2),Tuple.Create("api2.cursor.sh",0),Tuple.Create("api.openai.com.invalid",0)}) {
+     var listener=listeners[item.Item2];
+     var pending=listener.BeginAcceptTcpClient(null,null);
+     using(var client=new TcpClient()) {
+      client.Connect(IPAddress.Loopback,bridge.BoundPort);
+      var stream=client.GetStream();
+      byte[] request=Encoding.ASCII.GetBytes("CONNECT "+item.Item1+":443 HTTP/1.1\r\nHost: "+item.Item1+":443\r\n\r\n");
+      stream.Write(request,0,request.Length);
+      using(var ready=pending.AsyncWaitHandle) {
+       Assert(ready.WaitOne(4000),"The bridge did not choose the expected worker for "+item.Item1);
+       using(var server=listener.EndAcceptTcpClient(pending)) {
+        server.ReceiveTimeout=3000;
+        var upstream=server.GetStream();
+        var reader=new StreamReader(upstream,Encoding.ASCII);
+        Assert(reader.ReadLine()=="CONNECT "+item.Item1+":443 HTTP/1.1","Forwarded target changed after dispatch");
+        while(!string.IsNullOrEmpty(reader.ReadLine())) {}
+        byte[] response=Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n");
+        upstream.Write(response,0,response.Length);
+        client.ReceiveTimeout=3000;
+        var reply=new StreamReader(stream,Encoding.ASCII);
+        Assert(reply.ReadLine().Contains("200"),"The worker did not relay the CONNECT response");
+       }
+      }
+     }
+    }
+   }
+  } finally {foreach(var listener in listeners)listener.Stop();}
+ }
+
  static int Main(string[] args){try {
+  CheckSplitAiBridge();
   CheckPublicCatalogueRecovery();
   CheckIndependentRouteSelection();
   CheckClosedClientHalfClose();

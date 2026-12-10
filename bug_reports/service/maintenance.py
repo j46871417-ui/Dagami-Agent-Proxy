@@ -20,6 +20,8 @@ def maintain(database, now=None):
     with closing(sqlite3.connect(database, timeout=30)) as db:
         with db:
             db.execute('DELETE FROM reports WHERE created < ?', (now-90*86400,))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='route_statistics'").fetchone():
+                db.execute('DELETE FROM route_statistics WHERE day < ?', (now//86400-29,))
         db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     # Keep three days of private snapshots. No report information goes in filenames.
     for path in backup_dir.glob('*.sqlite'):

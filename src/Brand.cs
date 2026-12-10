@@ -11,7 +11,7 @@ using System.Reflection;
 namespace DevProxyApp {
     internal static class Brand {
         internal const string Name = "Dagami Agent Proxy";
-        internal const string NumericVersion = "0.8.5";
+        internal const string NumericVersion = "0.8.6";
         internal const string Version = NumericVersion + "-beta";
         internal const string WindowsVersion = NumericVersion + ".0";
         internal const string DonateUrl = "https://pay.cloudtips.ru/p/671fda86";

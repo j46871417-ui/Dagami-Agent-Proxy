@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
@@ -81,6 +84,14 @@ namespace DevProxyApp
             foreach(var preset in ExternalClients)
                 AddLocalProxy(result,seen,ownPorts,preset,preset.Address,null);
             return result.ToArray();
+        }
+
+        internal static LocalProxyCandidate[] OpenLocalProxyCandidates(LocalProxyCandidate[] candidates,CancellationToken token) {
+            var open=new LocalProxyCandidate[candidates.Length];
+            Parallel.For(0,candidates.Length,new ParallelOptions{MaxDegreeOfParallelism=4,CancellationToken=token},index=>{
+                if(ExternalPortOpen(candidates[index].Route.Proxy))open[index]=candidates[index];
+            });
+            return open.Where(candidate=>candidate!=null).ToArray();
         }
 
         static void AddLocalProxy(List<LocalProxyCandidate> result,HashSet<string> seen,ISet<int> ownPorts,

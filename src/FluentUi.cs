@@ -375,6 +375,25 @@ namespace DevProxyApp
             };
         }
 
+        private void EditRouteStatisticsPreferences()
+        {
+            if (_preview) return;
+            bool enabled = RouteStatistics.Enabled;
+            var answer = MessageBox.Show(this,
+                "Разрешить отправлять статистику подбора в Dagami?\r\n\r\n" +
+                "Отправляются версия, выбранный сервис, тип маршрута, результат, диапазон времени " +
+                "и число неудачных применений. Адреса прокси и DNS, журналы, ключи и идентификаторы не отправляются. " +
+                "На сервере сохраняются только дневные счётчики без IP.\r\n\r\n" +
+                "Сейчас отправка " + (enabled ? "включена." : "выключена.") + " Да — включить, Нет — выключить.",
+                "Статистика подключения", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Information, MessageBoxDefaultButton.Button3);
+            if (answer == DialogResult.Cancel) return;
+            try { RouteStatistics.SetEnabled(answer == DialogResult.Yes); }
+            catch (Exception error)
+            {
+                MessageBox.Show(this, "Не удалось сохранить выбор. " + BugReports.Clean(error.Message), "Статистика подключения");
+            }
+        }
+
         private void OpenBugReport()
         {
             using (var dialog = new BugReportDialog(null, _lastAntigravityReport)) ShowThemedDialog(dialog);
@@ -618,10 +637,6 @@ namespace DevProxyApp
             BuildAppContextMenu();
             _targetList.SelectedIndexChanged += (sender, e) => {
                 if (_appFeedback != null) _appFeedback.Text = string.Empty;
-                if (!_nativeBusy && _targetList.SelectedItems.Count > 0) {
-                    string service = AppDiagnosticService((AppTarget)_targetList.SelectedItems[0].Tag);
-                    if (service != null && _autoAiService.Items.Contains(service)) _autoAiService.SelectedItem = service;
-                }
                 UpdateNativeDetails();
             };
             listCard.Controls.Add(_targetList);
@@ -710,7 +725,11 @@ namespace DevProxyApp
             var reportActions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, Padding = new Padding(0, 6, 0, 0) };
             var saveLogButton = new FluentButton { Name = "SaveJournalButton", Text = "Сохранить в файл…", AccessibleName = "Сохранить журнал в выбранный файл", Width = 190, Height = 36 };
             saveLogButton.Click += (sender, e) => SaveJournalToFile();
-            reportActions.Controls.Add(saveLogButton); logCard.Controls.Add(reportActions);
+            reportActions.Controls.Add(saveLogButton);
+            var statisticsButton = new FluentButton { Name = "RouteStatisticsPreferences", Text = "Статистика подключения…", Width = 218, Height = 36 };
+            statisticsButton.Click += (sender, e) => EditRouteStatisticsPreferences();
+            reportActions.Controls.Add(statisticsButton);
+            logCard.Controls.Add(reportActions);
             Panel settingsPage = BuildFlatConnectionPage(connectionSettings,advancedSettings);
             Panel dnsPage = BuildDnsPage();
             Panel benchPage=BuildBenchPage();

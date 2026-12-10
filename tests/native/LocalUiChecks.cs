@@ -45,6 +45,11 @@ class LocalUiChecks {
      for(int i=rows.Length-1;i>pending;i--)key.Invoke(table,new object[]{new KeyEventArgs(Keys.Up)});
      Assert(rows[pending].Selected&&table.AccessibleDescription.Contains("Нет проверенных адресов"),
          "The published DNS profile should explain why it was skipped");
+     var apply=(Control)Get(form,"_benchApplyButton");
+     Assert(!apply.Enabled,"A catalogue row without verified addresses can be applied");
+     int usable=Array.FindIndex(rows,row=>row.Id=="catalogue/dns-0");
+     Call(form,"OnBenchRowClicked",rows[usable]);
+     Assert(apply.Enabled&&apply.Text=="Применить выбранный","No one-click action for the selected DNS row");
      Picture(form,"local-bench-catalogue-end.png");
      key.Invoke(table,new object[]{new KeyEventArgs(Keys.Home)});
      Assert(scrollbar.Value==0,"Home did not return to the first DNS row");
@@ -88,6 +93,7 @@ class LocalUiChecks {
      var readiness=(Label)form.Controls.Find("RouteReadinessStatus",true)[0];
      var readinessLaunch=(Button)form.Controls.Find("LaunchVerifiedRouteTarget",true)[0];
      Assert(readiness.Visible&&!readinessLaunch.Visible,"Idle dashboard exposed a launch without a verified route");
+     ((ComboBox)form.Controls.Find("AutomaticAiService",true)[0]).SelectedItem="Antigravity";
      Call(form,"RouteReadiness","Antigravity","подбор · проверено 2 из 5",false,false);
      Assert(readiness.Text.Contains("2 из 5")&&!readinessLaunch.Visible,"Route progress did not suppress the launch action");
      Call(form,"RouteReady","Antigravity",null);
@@ -235,16 +241,23 @@ class LocalUiChecks {
     var pages=(Panel[])Get(form,"_pageControls");
     Assert(pages.Length==6,"Flat pages are missing");
     var auto=pages[0].Controls.Find("AutomaticAiRouteButton",true);
-    Assert(auto.Length==1&&auto[0].Visible&&auto[0].Text=="Подобрать подключение"&&
+    Assert(auto.Length==1&&auto[0].Visible&&auto[0].Text=="Подключить все ИИ‑сервисы"&&
      (bool)auto[0].GetType().GetProperty("Primary").GetValue(auto[0],null),"Home automatic setup is missing or is not primary");
     Assert(pages[1].Controls.Find("AutomaticAiRouteButton",true).Length==0,"Automatic setup is duplicated in Connection");
     var autoService=(ComboBox)pages[0].Controls.Find("AutomaticAiService",true)[0];
     var autoPublic=(CheckBox)pages[0].Controls.Find("AutomaticAiAllowPublic",true)[0];
+    var pin=(CheckBox)pages[0].Controls.Find("PinAutomaticAiRoute",true)[0];
+    Assert(pin.Visible&&!pin.Checked,"Route pin is missing or enabled by default");
+    pin.Checked=true;
+    var pinned=typeof(MainForm).GetProperty("AiRoutePinned",Private);
+    Assert((bool)pinned.GetValue(form,null),"Pin state did not reach the routing guard");
+    pin.Checked=false;
+    Assert(!(bool)pinned.GetValue(form,null),"Unpin did not clear the routing guard");
     var duration=(ComboBox)pages[0].Controls.Find("AutomaticAiSearchDuration",true)[0];
     Assert(duration.Visible&&duration.SelectedIndex==0&&duration.Items.Count==3&&
      (string)duration.Items[0]=="60 с"&&(string)duration.Items[1]=="120 с"&&
      (string)duration.Items[2]=="Без ограничений","The search budget chooser is missing an option or has the wrong default");
-    Assert(autoService.Visible&&autoService.Items.Count==5&&autoPublic.Visible&&!autoPublic.Checked,"Automatic setup options are missing or public fallback is enabled by default");
+    Assert(autoService.Visible&&autoService.Items.Count==7&&(string)autoService.SelectedItem=="Все сервисы"&&autoService.Items.Contains("ChatGPT")&&autoPublic.Visible&&!autoPublic.Checked,"Automatic setup options are missing or public fallback is enabled by default");
     var cancelField=typeof(MainForm).GetField("_autoAiSearchCancellation",Private);
     var busyField=typeof(MainForm).GetField("_nativeBusy",Private);
     using(var cancellation=new System.Threading.CancellationTokenSource()){
@@ -259,9 +272,19 @@ class LocalUiChecks {
      } finally {
       cancelField.SetValue(form,null);
       busyField.SetValue(form,false);
-      auto[0].Enabled=true;auto[0].Text="Подобрать подключение";
+      auto[0].Enabled=true;Call(form,"UpdateAutomaticAiScope");
      }
     }
+    var coverageType=typeof(MainForm).Assembly.GetType("DevProxyApp.AiServiceCoverage");
+    var partial=Activator.CreateInstance(coverageType,Private,null,new object[]{new[]{null,"сбой",null,"сбой","сбой","сбой"}},null);
+    Call(form,"ShowAllAiCoverage",partial,"fixture");
+    Call(form,"UpdateAutomaticAiScope");
+    Assert(auto[0].Text=="Повторить для оставшихся"&&
+     pages[0].Controls.Find("RouteReadinessStatus",true)[0].Text.Contains("Gemini ✓ · Antigravity — · Codex ✓")&&
+     ((TextBox)Get(form,"_connectionFeedback")).Text.Contains("Antigravity · сбой"),"Shared-route result lost per-service coverage");
+    autoService.SelectedItem="Gemini";
+    Assert(auto[0].Text=="Подобрать подключение","Single-service actions cannot be selected");
+    autoService.SelectedItem="Все сервисы";
     var logo=(PictureBox)pages[0].Controls.Find("DagamiHomeMark",true)[0];
     Assert(logo.Visible&&logo.Width>=56&&logo.Image!=null,"The Dagami D mark is missing from the home preview");
     Call(form,"AutomaticAiFeedback","Gemini · Подключение активно · Подробности","Настройки сохранены.");

@@ -47,12 +47,7 @@ namespace DevProxyApp {
 
  }
 
- // This record lives with the launcher, so the user's veto lasts for one session.
- internal sealed class AiRouteExclusions {
-  readonly object sync=new object();
-  readonly HashSet<string> proxies=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-  readonly HashSet<string> dnsRoutes=new HashSet<string>(StringComparer.Ordinal);
-
+ internal static class AiRouteExclusions {
   internal static string ProxyKey(AiRoute route) {
    Uri endpoint;
    if(!UpstreamProxyDiagnostics.TryParse(route.Proxy,out endpoint))return route.UpstreamKey;
@@ -61,23 +56,6 @@ namespace DevProxyApp {
    if(IPAddress.TryParse(host,out address))host=(address.IsIPv4MappedToIPv6?address.MapToIPv4():address).ToString();
    if(string.Equals(host,"localhost",StringComparison.OrdinalIgnoreCase))host="127.0.0.1";
    return host+"\n"+endpoint.Port;
-  }
-
-  static string DnsRouteKey(AiRoute route) {return ProxyKey(route).ToLowerInvariant()+"\n"+route.DnsKey;}
-
-  internal void Reject(AiRoute route,bool changeDns) {
-   lock(sync) {
-    if(changeDns)dnsRoutes.Add(DnsRouteKey(route));
-    else if(route.UpstreamKey!="direct")proxies.Add(ProxyKey(route));
-   }
-  }
-
-  internal bool AllowsProxy(AiRoute route) {
-   lock(sync)return !proxies.Contains(ProxyKey(route));
-  }
-
-  internal bool Allows(AiRoute route) {
-   lock(sync)return !proxies.Contains(ProxyKey(route))&&!dnsRoutes.Contains(DnsRouteKey(route));
   }
 
   internal static bool MatchesRetry(AiRoute route,AiRoute previous,bool changeDns) {
@@ -290,7 +268,8 @@ namespace DevProxyApp {
  }
 
  internal static class AutomaticAiRoute {
-  internal static readonly string[] Services={"Gemini","Antigravity","Codex","Claude","Cursor"};
+  internal const string AllServices="Все сервисы";
+  internal static readonly string[] Services={"Gemini","Antigravity","Codex","Claude","Cursor","ChatGPT"};
   internal const int SearchTimeout=60000;
   internal const int ExtendedSearchTimeout=120000;
   internal const int BackgroundSearchTimeout=25000;
@@ -313,7 +292,7 @@ namespace DevProxyApp {
    return ProbeWithinBudget(attempt=>ProbeAntigravity(route,new HashSet<IPAddress>(),attempt),token,false);
   }
 
-  static string ProbeWithDeadline(Func<CancellationToken,string> probe,CancellationToken token,int milliseconds) {
+  internal static string ProbeWithDeadline(Func<CancellationToken,string> probe,CancellationToken token,int milliseconds) {
    using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(token)) {
     token.ThrowIfCancellationRequested();
     deadline.CancelAfter(milliseconds);
@@ -354,10 +333,6 @@ namespace DevProxyApp {
     url.Scheme=="https"&&url.IsDefaultPort&&url.UserInfo.Length==0&&url.IdnHost=="accounts.google.com";
   }
 
-  internal static string WindowsService(string service) {
-   return service=="Codex"?"Codex и ChatGPT":service;
-  }
-
   static Check[] Checks(string service) {
    switch(service) {
     case "Gemini": return new[]{
@@ -372,9 +347,7 @@ namespace DevProxyApp {
      new Check("www.googleapis.com","/oauth2/v2/userinfo",status=>status==401)
     }.Concat(AntigravityApiChecks).ToArray();
     case "Codex": return new[]{new Check("api.openai.com","/v1/models",status=>status==401)};
-    case "Codex и ChatGPT": return Checks("Codex").Concat(new[]{
-     new Check("chatgpt.com","/robots.txt",status=>status==200)
-    }).ToArray();
+    case "ChatGPT": return new[]{new Check("chatgpt.com","/robots.txt",status=>status==200)};
     case "Claude": return new[]{new Check("api.anthropic.com","/v1/models",status=>status==401,null,"anthropic-version: 2023-06-01\r\n")};
     case "Cursor": return new[]{new Check("api2.cursor.sh","/",ApiAvailable)};
     default: throw new ArgumentException("Выберите ИИ-сервис для проверки.");
@@ -391,7 +364,7 @@ namespace DevProxyApp {
   internal static List<AiRoute> Candidates(string service,AiRoute current,bool hasKey,string custom,string dns,bool allowPublic,string httpsReserve=null) {
    var routes=new List<AiRoute>();
    Action<AiRoute> add=route=>{if(!routes.Exists(route.SameRoute))routes.Add(route);};
-   if(SupportsDns(service)) {
+   if(service==AllServices||SupportsDns(service)) {
     if(dns!=null)add(new AiRoute("Выбранный DNS",null,dns));
     foreach(var provider in DnsCatalogue.Options())add(new AiRoute(provider.Name,null,provider.Url));
     add(new AiRoute("Dagami DNS",null,"dns.dagami.ru"));
@@ -630,14 +603,14 @@ namespace DevProxyApp {
 
   static string VerifySystemChecks(string service,int proxyPort,Func<IWebProxy> readProxy,CancellationToken token) {
    IWebProxy systemProxy=null;
-   if(proxyPort>0) {
+   if(proxyPort>0||readProxy!=null) {
     try { systemProxy=(readProxy??WebRequest.GetSystemWebProxy)(); }
     catch(System.Security.SecurityException) {return "PAC · Windows запретила доступ к настройкам прокси.";}
     catch(Exception error) {return "PAC · не удалось прочитать настройки прокси Windows ("+error.GetType().Name+").";}
    }
    foreach(var check in Checks(service).Where(check=>!check.Supplemental)) {
     var destination=new Uri("https://"+check.Host+check.Path);
-    WebProxy verifiedProxy=null;
+    IWebProxy verifiedProxy=proxyPort<=0?systemProxy:null;
     if(proxyPort>0) {
      try {
       token.ThrowIfCancellationRequested();
@@ -749,10 +722,20 @@ namespace DevProxyApp {
        var failure=error as UpstreamConnectException;
       bool transient=error is TimeoutException||error is System.Net.Sockets.SocketException||error is ObjectDisposedException
        ||error is EndOfStreamException||failure!=null&&RetryableStatus(failure.Status);
-      if(!retry||!transient)return check.Host+" — "+error.Message;
+      if(!retry||!transient)return ProbeFailureLabel(error)+check.Host+" — "+error.Message;
      }
     retry=false;
    }
+  }
+
+  internal static string ProbeFailureLabel(Exception error) {
+   if(error is System.Security.Authentication.AuthenticationException)return "TLS · ";
+   if(error is UpstreamConnectException)return "CONNECT · ";
+   var socket=error as System.Net.Sockets.SocketException;
+   if(socket==null)return "";
+   return socket.SocketErrorCode==System.Net.Sockets.SocketError.HostNotFound||
+    socket.SocketErrorCode==System.Net.Sockets.SocketError.TryAgain||
+    socket.SocketErrorCode==System.Net.Sockets.SocketError.NoData?"DNS · ":"TCP · ";
   }
 
   static bool RetryableStatus(int status) {
