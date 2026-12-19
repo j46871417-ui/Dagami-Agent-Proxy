@@ -5,7 +5,7 @@ dist-portable/
 *-preview.png
 *-verified.png
 index.html
-ui/
+/ui/
 *.egg-info/
 /SHA256SUMS.txt
 /native-*.png
