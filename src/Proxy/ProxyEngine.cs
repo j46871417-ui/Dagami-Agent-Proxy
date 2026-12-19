@@ -603,7 +603,10 @@ namespace DevProxyApp
 
             }
 
-            catch { }
+            catch (Exception error)
+            {
+                Logger.Trace("[Shortcut] Update failed for " + target.Id + ": " + error.GetType().Name);
+            }
 
         }
 
@@ -763,9 +766,10 @@ namespace DevProxyApp
 
                 psi.CreateNoWindow = true;
 
-                Process p = Process.Start(psi);
-
-                if (p != null) p.WaitForExit(3000);
+                using (Process p = Process.Start(psi))
+                {
+                    if (p != null) p.WaitForExit(3000);
+                }
 
             }
 

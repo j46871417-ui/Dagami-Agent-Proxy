@@ -120,7 +120,7 @@ namespace DevProxyApp
 
         }
 
-        private static string Redact(string value)
+        internal static string Redact(string value)
 
         {
 

@@ -1148,8 +1148,17 @@ namespace DevProxyApp
 
         private async void OnBenchPageOpened()
         {
-            UpdateBenchCatalogue();
-            await RefreshBenchCatalogue(false);
+            try
+            {
+                UpdateBenchCatalogue();
+                await RefreshBenchCatalogue(false);
+            }
+            catch (Exception error)
+            {
+                Logger.Log("[DNS Bench] Catalogue open refresh failed: " + error.GetType().Name);
+                if (!IsDisposed && !Disposing && _benchCatalogueStatus != null)
+                    _benchCatalogueStatus.Text = "Не удалось обновить каталог DNS.";
+            }
         }
 
         private void UpdateBenchCatalogue()
@@ -1168,8 +1177,18 @@ namespace DevProxyApp
             _benchRefreshButton.Enabled = false;
             if (force) _benchCatalogueStatus.Text = "Обновляем каталог…";
             Action refresh = force ? (Action)DnsProviders.RefreshSharedCatalogue : DnsProviders.EnsureSharedCatalogue;
-            await Task.Run(refresh);
-            _benchRefreshing = false;
+            try
+            {
+                await Task.Run(refresh);
+            }
+            catch (Exception error)
+            {
+                Logger.Log("[DNS Bench] Catalogue refresh failed: " + error.GetType().Name);
+            }
+            finally
+            {
+                _benchRefreshing = false;
+            }
             if (IsDisposed || Disposing) return;
             UpdateBenchCatalogue();
             _benchRefreshButton.Enabled = !_benchRunning;

@@ -548,15 +548,26 @@ namespace DevProxyApp
             int port = bridge.BoundPort;
             _appRouteCheck = check;
             UpdateAppActionState();
-            check.Result = await System.Threading.Tasks.Task.Run(() =>
+            try
             {
-                if (service != "Antigravity") return ConnectionDiagnostics.CheckService(port, service);
-                var failure = AutomaticAiRoute.VerifyAntigravity(bridge, new HashSet<System.Net.IPAddress>());
-                return new ProxyProbeResult {
-                    Available = failure == null,
-                    Message = failure ?? "Выбранный маршрут прошёл сетевую проверку. Ответ модели проверяется в Antigravity."
+                check.Result = await System.Threading.Tasks.Task.Run(() =>
+                {
+                    if (service != "Antigravity") return ConnectionDiagnostics.CheckService(port, service);
+                    var failure = AutomaticAiRoute.VerifyAntigravity(bridge, new HashSet<System.Net.IPAddress>());
+                    return new ProxyProbeResult {
+                        Available = failure == null,
+                        Message = failure ?? "Выбранный маршрут прошёл сетевую проверку. Ответ модели проверяется в Antigravity."
+                    };
+                });
+            }
+            catch (Exception error)
+            {
+                Logger.Log("[Diagnostics] App route check failed: " + error.GetType().Name);
+                check.Result = new ProxyProbeResult {
+                    Available = false,
+                    Message = "Не удалось выполнить проверку маршрута: " + error.GetType().Name
                 };
-            });
+            }
             if (!IsDisposed && !Disposing) UpdateAppActionState();
         }
 

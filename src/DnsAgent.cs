@@ -46,7 +46,7 @@ namespace DevProxyApp {
       if(cachedCustomPool!=null&&cachedCustomPool.Length>0)return cachedCustomPool;
      }
     }
-   }catch{}
+   }catch(Exception error){Logger.Trace("[DNS] Custom pool load failed: "+error.GetType().Name);}
    var configured=DnsProviders.ExtendedPool(ConfigManager.Instance.DnsHost);
    if(configured!=null&&configured.Length>0)return configured;
    return DnsProviders.AllBuiltInEndpoints();
@@ -71,7 +71,7 @@ namespace DevProxyApp {
      if(offset+10>query.Length)break;
      int rdlen=(query[offset+8]<<8)|query[offset+9];offset+=10+rdlen;
     }
-   }catch{}
+   }catch(Exception error){Logger.Trace("[DNS] Custom pool load failed: "+error.GetType().Name);}
    return 512;
   }
   byte[] Forward(byte[] query){
@@ -134,13 +134,13 @@ namespace DevProxyApp {
    }catch{return Failure(query);}
   }
   void ReceiveUdp(UdpClient listener){while(running)try{IPEndPoint peer=null;byte[] query=listener.Receive(ref peer);IPEndPoint destination=peer;if(!IPAddress.IsLoopback(peer.Address))continue;if(!slots.Wait(0)){byte[] busy=Failure(query);if(busy!=null)listener.Send(busy,busy.Length,destination);continue;}
-    ThreadPool.QueueUserWorkItem(state=>{try{byte[] response=Answer(query);if(response!=null){int maxUdp=MaxUdpPayload(query);if(response.Length>maxUdp){byte code=(byte)(response[3]&143);response=Failure(query);response[2]|=2;response[3]=code;}listener.Send(response,response.Length,destination);}}catch{}finally{slots.Release();}});
+    ThreadPool.QueueUserWorkItem(state=>{try{byte[] response=Answer(query);if(response!=null){int maxUdp=MaxUdpPayload(query);if(response.Length>maxUdp){byte code=(byte)(response[3]&143);response=Failure(query);response[2]|=2;response[3]=code;}listener.Send(response,response.Length,destination);}}catch(Exception error){if(running)Logger.Trace("[DNS] UDP reply failed: "+error.GetType().Name);}finally{slots.Release();}});
    }catch(SocketException){if(!running)return;}catch(ObjectDisposedException){return;}}
   static byte[] Read(Stream stream,int length){byte[] bytes=new byte[length];int offset=0;while(offset<length){int count=stream.Read(bytes,offset,length-offset);if(count==0)throw new EndOfStreamException();offset+=count;}return bytes;}
   void ReceiveTcp(TcpListener listener){while(running)try{var client=listener.AcceptTcpClient();if(!slots.Wait(0)){client.Close();continue;}lock(sync){if(!running){client.Close();slots.Release();return;}clients.Add(client);}
-    ThreadPool.QueueUserWorkItem(state=>{try{using(client){var stream=client.GetStream();stream.ReadTimeout=8000;stream.WriteTimeout=8000;for(int queries=0;queries<16&&running;queries++){byte[] prefix=Read(stream,2);int length=(prefix[0]<<8)|prefix[1];if(length<12)break;byte[] response=Answer(Read(stream,length));if(response==null)break;stream.WriteByte((byte)(response.Length>>8));stream.WriteByte((byte)response.Length);stream.Write(response,0,response.Length);stream.Flush();}}}catch{}finally{lock(sync)clients.Remove(client);slots.Release();}});
+    ThreadPool.QueueUserWorkItem(state=>{try{using(client){var stream=client.GetStream();stream.ReadTimeout=8000;stream.WriteTimeout=8000;for(int queries=0;queries<16&&running;queries++){byte[] prefix=Read(stream,2);int length=(prefix[0]<<8)|prefix[1];if(length<12)break;byte[] response=Answer(Read(stream,length));if(response==null)break;stream.WriteByte((byte)(response.Length>>8));stream.WriteByte((byte)response.Length);stream.Write(response,0,response.Length);stream.Flush();}}}catch(Exception error){if(running&&!(error is EndOfStreamException))Logger.Trace("[DNS] TCP client failed: "+error.GetType().Name);}finally{lock(sync)clients.Remove(client);slots.Release();}});
    }catch(SocketException){if(!running)return;}catch(ObjectDisposedException){return;}}
-  public void Dispose(){running=false;foreach(var socket in udp)socket.Close();foreach(var socket in tcp)tcp.ForEach(s=>s.Stop());lock(sync){foreach(var client in clients)client.Close();clients.Clear();}udp.Clear();tcp.Clear();}
+  public void Dispose(){running=false;foreach(var socket in udp)socket.Close();foreach(var socket in tcp)socket.Stop();lock(sync){foreach(var client in clients)client.Close();clients.Clear();}udp.Clear();tcp.Clear();slots.Dispose();}
  }
  public sealed class DagamiDnsWindowsService : ServiceBase {
   LocalDnsAgent agent;

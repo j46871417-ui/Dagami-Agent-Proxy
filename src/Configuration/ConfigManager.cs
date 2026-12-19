@@ -22,6 +22,7 @@ namespace DevProxyApp
 
     {
 
+        static readonly object instanceLock = new object();
         static ConfigManager instance;
 
         public static ConfigManager Instance
@@ -36,9 +37,15 @@ namespace DevProxyApp
 
                 {
 
-                    instance = new ConfigManager();
-
-                    instance.Load();
+                    lock (instanceLock)
+                    {
+                        if (instance == null)
+                        {
+                            var created = new ConfigManager();
+                            created.Load();
+                            instance = created;
+                        }
+                    }
 
                 }
 

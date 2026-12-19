@@ -148,6 +148,7 @@ namespace DevProxyApp
             if (_rescueBridge != null) _rescueBridge.Dispose();
 
             if (_trayIcon != null) _trayIcon.Dispose();
+            if (_trayMenu != null) { _trayMenu.Dispose(); _trayMenu = null; }
 
             if (_sessionRefreshTimer != null) _sessionRefreshTimer.Dispose();
 
@@ -749,6 +750,7 @@ namespace DevProxyApp
                 _trayIcon.Dispose();
 
             }
+            if (_trayMenu != null) { _trayMenu.Dispose(); _trayMenu = null; }
 
             if (_rescueBridge != null)
 

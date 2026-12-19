@@ -471,9 +471,38 @@ namespace DevProxyApp
 
         }
 
+        private static int FindHeaderEnd(byte[] buffer, int start, int totalRead)
+        {
+            int from = Math.Max(0, start - 3);
+            for (int i = from; i <= totalRead - 4; i++)
+            {
+                if (buffer[i] == 13 && buffer[i + 1] == 10 && buffer[i + 2] == 13 && buffer[i + 3] == 10)
+                    return i;
+            }
+            return -1;
+        }
+
+        private static void ConfigureKeepAlive(TcpClient tcp)
+        {
+            if (tcp == null || tcp.Client == null) return;
+            try
+            {
+                tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                byte[] keepAlive = new byte[12];
+                BitConverter.GetBytes((uint)1).CopyTo(keepAlive, 0);
+                BitConverter.GetBytes((uint)60000).CopyTo(keepAlive, 4);
+                BitConverter.GetBytes((uint)10000).CopyTo(keepAlive, 8);
+                tcp.Client.IOControl(IOControlCode.KeepAliveValues, keepAlive, null);
+            }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            catch (PlatformNotSupportedException) { }
+        }
+
         private void ListenLoop()
 
         {
+            int transientErrors = 0;
 
             while (_running)
 
@@ -484,17 +513,35 @@ namespace DevProxyApp
                 {
 
                     TcpClient client = _listener.AcceptTcpClient();
+                    transientErrors = 0;
+                    ConfigureKeepAlive(client);
 
                     lock(_routeSwitchLock)(_nextRoute??this).QueueClient(client);
 
                 }
 
-                catch
-
+                catch (ObjectDisposedException)
                 {
-
                     break;
-
+                }
+                catch (SocketException error)
+                {
+                    if (!_running) break;
+                    transientErrors++;
+                    if (transientErrors <= 3 || transientErrors % 50 == 0)
+                        Logger.Trace("LocalProxyBridge accept transient error #" + transientErrors + ": " + error.SocketErrorCode);
+                    if (transientErrors >= 200)
+                    {
+                        Logger.Log("[Bridge] Accept loop stopped after repeated socket errors: " + error.SocketErrorCode);
+                        break;
+                    }
+                    Thread.Sleep(Math.Min(250, transientErrors * 20));
+                }
+                catch (Exception error)
+                {
+                    if (!_running) break;
+                    Logger.Log("[Bridge] Accept loop stopped: " + ErrorKind(error));
+                    break;
                 }
 
             }
@@ -520,15 +567,15 @@ namespace DevProxyApp
 
             {
 
+                int previous = totalRead;
+
                 int r = clientStream.Read(buffer, totalRead, buffer.Length - totalRead);
 
                 if (r <= 0) break;
 
                 totalRead += r;
 
-                string curr = Encoding.ASCII.GetString(buffer, 0, totalRead);
-
-                headerEnd = curr.IndexOf("\r\n\r\n");
+                headerEnd = FindHeaderEnd(buffer, previous, totalRead);
 
                 if (headerEnd >= 0) break;
 
@@ -1113,6 +1160,8 @@ namespace DevProxyApp
             try {
 
                 tcp.NoDelay = true;
+                ConfigureKeepAlive(tcp);
+                TrackConnection(tcp);
 
                 IAsyncResult result;
 
@@ -1144,9 +1193,9 @@ namespace DevProxyApp
 
                 }
 
-                TrackConnection(tcp); return tcp;
+                return tcp;
 
-            } catch { tcp.Close(); throw; }
+            } catch { CloseConnection(tcp); tcp.Close(); throw; }
 
         }
 
@@ -1339,6 +1388,8 @@ namespace DevProxyApp
             try {
 
                 tcp.NoDelay = true;
+                ConfigureKeepAlive(tcp);
+                TrackConnection(tcp);
 
                 var pending = tcp.BeginConnect(address, endpoint.Port, null, null);
 
@@ -1358,9 +1409,9 @@ namespace DevProxyApp
 
                 }
 
-                TrackConnection(tcp); return tcp;
+                return tcp;
 
-            } catch { tcp.Close(); throw; }
+            } catch { CloseConnection(tcp); tcp.Close(); throw; }
 
         }
 
@@ -1466,11 +1517,23 @@ namespace DevProxyApp
                     try { drain.Change(5000, Timeout.Infinite); } catch (ObjectDisposedException) { }
                 }
             };
-            PipeAsync(first, second, upstream as TcpClient, failure=>finished(failure), connection + " client->upstream", traffic, true);
-            PipeAsync(second, first, client as TcpClient, failure=>finished(true), connection + " upstream->client", traffic, false);
+            var clientPipe = PipeAsync(first, second, upstream as TcpClient, failure=>finished(failure), connection + " client->upstream", traffic, true);
+            var upstreamPipe = PipeAsync(second, first, client as TcpClient, failure=>finished(true), connection + " upstream->client", traffic, false);
+            ObservePipeTask(clientPipe, connection + " client->upstream");
+            ObservePipeTask(upstreamPipe, connection + " upstream->client");
         }
 
-        private async void PipeAsync(Stream from, Stream to, TcpClient destination, Action<bool> finished, string connection, TunnelTraffic traffic, bool upload) {
+        private static void ObservePipeTask(System.Threading.Tasks.Task task, string connection)
+        {
+            if (task == null) return;
+            task.ContinueWith(t =>
+            {
+                if (t.IsFaulted && t.Exception != null)
+                    Logger.Trace(connection + " unexpected fault=" + ErrorKind(t.Exception.GetBaseException()));
+            }, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+        }
+
+        private async System.Threading.Tasks.Task PipeAsync(Stream from, Stream to, TcpClient destination, Action<bool> finished, string connection, TunnelTraffic traffic, bool upload) {
             byte[] buffer = new byte[16384]; long bytes = 0;
             var elapsed = Stopwatch.StartNew(); string outcome = "EOF";
             try {
