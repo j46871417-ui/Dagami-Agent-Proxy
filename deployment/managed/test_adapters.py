@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 
 HERE = Path(__file__).resolve().parent
-SNAPSHOT = Path(os.environ.get("DAGAMI_BOT_SNAPSHOT", HERE.parents[2] / "bot-us-migration" / "deployed" / "opt"))
+SNAPSHOT = Path(os.environ.get("DAGAMI_BOT_SNAPSHOT", HERE / "fixtures"))
 
 
 def load(name, path):

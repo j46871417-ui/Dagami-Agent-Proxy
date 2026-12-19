@@ -2,4 +2,9 @@
 .githooks/* text eol=lf
 *.ps1 linguist-vendored=true
 *.sh text eol=lf linguist-vendored=true
+*.py text eol=lf
+*.patch text eol=lf
+*.service text eol=lf
+*.timer text eol=lf
+*.env.example text eol=lf
 tests/** linguist-vendored=true

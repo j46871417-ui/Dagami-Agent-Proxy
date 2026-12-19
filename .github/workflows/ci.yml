@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-and-hygiene:
+    name: Go (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Repository audit
+        run: go run ./cmd/dagami-build audit
+      - name: Check gofmt
+        run: |
+          UNFORMATTED="$(gofmt -l cmd internal mobile src)"
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Files needing gofmt:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: go test (race)
+        run: go test -race ./...
+      - name: go test (routing_only build tag)
+        run: go test -tags routing_only ./...
+      - name: Build check across target architectures
+        run: |
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/dagami ./cmd/dagami-cli ./cmd/dagami-gateway ./cmd/dagami-reserve
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build ./cmd/dagami ./cmd/dagami-cli
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./cmd/dagami ./cmd/dagami-cli
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/dagami ./cmd/dagami-cli
+      - name: Package check (source ZIP)
+        run: go run ./cmd/dagami-build -test -source
+
+  python:
+    name: Python services & adapters
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Pillow for bug-report image tests
+        run: python -m pip install -r bug_reports/service/requirements.txt
+      - name: Syntax check
+        run: |
+          python -m py_compile \
+            bug_reports/service/*.py \
+            deployment/dns-catalogue/*.py \
+            deployment/managed/*.py \
+            deployment/reserve/*.py
+      - name: Unit tests
+        run: |
+          python -m unittest discover -s bug_reports/service -p 'test_*.py' -v
+          python -m unittest discover -s deployment/dns-catalogue -p 'test_*.py' -v
+          python -m unittest discover -s deployment/reserve -p 'test_*.py' -v
+          python -m unittest discover -s deployment/managed -p 'test_*.py' -v
+
+  javascript:
+    name: Browser extension JS
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax check
+        run: |
+          node --check browser-extension/background.js
+          node --check browser-extension/popup.js
+          node --check browser-extension/route.js
+          node --check tests/browser_extension.mjs
+      - name: Run extension test suite
+        run: node tests/browser_extension.mjs
+
+  windows-native:
+    name: Windows native GUI, CLI & checks
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Repository audit
+        run: go run ./cmd/dagami-build audit
+      - name: Build and run Windows tests & native checks
+        run: go run ./cmd/dagami-build -test -source -windows-native -native-checks -cli-checks
