@@ -356,6 +356,10 @@ namespace DevProxyApp {
    if(args.Length!=2||(args[1]!="--dry-run"&&args[1]!="--apply"))throw new ArgumentException("recover --dry-run | --apply");
    if(args[1]=="--dry-run") {
     foreach(var step in RecoveryTool.Plan(false))Console.WriteLine(step.Name);
+    foreach(var item in RecoveryTool.PreviewDns()) {
+     string detail=string.IsNullOrEmpty(item.SkipReason)?"":" ("+item.SkipReason+")";
+     Console.WriteLine("  ["+item.ProposedAction+"] "+item.Item+": "+item.Current+" -> "+item.Original+detail);
+    }
     return;
    }
    RequireTerms(standalone);

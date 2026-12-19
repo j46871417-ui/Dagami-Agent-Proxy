@@ -34,6 +34,9 @@ namespace DevProxyApp {
    }
    return report;
   }
+  public static List<RecoveryPreviewItem> PreviewDns() {
+   return SystemDnsManager.PreviewRecovery();
+  }
   public static List<RecoveryStep> Plan(bool uninstall) {
    var config=ConfigManager.Instance;var steps=new List<RecoveryStep>();
    string loadError=config.LastLoadError;
@@ -92,7 +95,7 @@ namespace DevProxyApp {
    uninstall=uninstall||(args!=null&&args.Length>0&&args[0]=="--uninstall");
    if(args!=null&&Array.IndexOf(args,"--dry-run")>=0) {
     Program.EnsureRecoveryConsole();
-    Console.WriteLine(new JavaScriptSerializer().Serialize(new {requiresKey=false,uninstall=uninstall,steps=Plan(uninstall).ConvertAll(s=>s.Name)}));return;
+    Console.WriteLine(new JavaScriptSerializer().Serialize(new {requiresKey=false,uninstall=uninstall,steps=Plan(uninstall).ConvertAll(s=>s.Name),dnsPreview=PreviewDns()}));return;
    }
    Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
    using(var window=new RecoveryForm(uninstall))Application.Run(window);

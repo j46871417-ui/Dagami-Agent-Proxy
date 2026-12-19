@@ -50,6 +50,14 @@ namespace DevProxyApp
         public SystemDnsRequest() { KeepExternalChanges = true; ReplaceActiveSetup = true; }
         public SystemDnsAdapter[] Adapters { get; set; }
     }
+    public sealed class RecoveryPreviewItem {
+        public string Item { get; set; }
+        public string Original { get; set; }
+        public string Applied { get; set; }
+        public string Current { get; set; }
+        public string ProposedAction { get; set; }
+        public string SkipReason { get; set; }
+    }
     internal sealed class SystemDnsOperationUnconfirmedException : IOException {
         internal SystemDnsOperationUnconfirmedException(string message,Exception inner=null):base(message,inner) {}
     }
@@ -145,6 +153,22 @@ namespace DevProxyApp
                 }finally{if(owns)mutex.ReleaseMutex();}
             }
         }
+        static void WriteJobReportAtomic(string path, string json) {
+            string directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try {
+                byte[] bytes = new UTF8Encoding(false).GetBytes(json);
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(true);
+                }
+                if (File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
+            } finally {
+                if (File.Exists(temp)) { try { File.Delete(temp); } catch { } }
+            }
+        }
         static int RunElevatedHelperCore(string operation, string payload) {
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return 5;
             byte[] data = Convert.FromBase64String(payload);
@@ -156,7 +180,7 @@ namespace DevProxyApp
             if(request.Operation=="SwitchUpstream")return SwitchOwnedUpstream(request);
             if(request.Operation=="Apply"&&request.EncryptedStub)try{DnsServiceHost.EnsureInstalled(request.CustomUpstreamSpec);request.StubIpv6=request.ChangeAdapters&&DnsServiceHost.Probe(IPAddress.IPv6Loopback);data=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(request));}catch(Exception error){
                 string jobs=Path.Combine(StoreRoot,"jobs");Directory.CreateDirectory(jobs);var permissions=new DirectorySecurity();AddStoreRules(permissions,true);Directory.SetAccessControl(jobs,permissions);
-                File.WriteAllText(Path.Combine(jobs,request.JobId+".json"),new JavaScriptSerializer().Serialize(new{Success=false,Message="Не удалось подготовить службу шифрованного DNS. Настройки сети не менялись. "+error.Message}),new UTF8Encoding(true));return 1;
+                WriteJobReportAtomic(Path.Combine(jobs,request.JobId+".json"),new JavaScriptSerializer().Serialize(new{Success=false,Message="Не удалось подготовить службу шифрованного DNS. Настройки сети не менялись. "+error.Message}));return 1;
             }
             string script = Script(), scriptPath = Path.Combine(StoreRoot, "engine-" + Guid.NewGuid().ToString("N") + ".ps1");
             try {
@@ -170,7 +194,7 @@ namespace DevProxyApp
                     process.WaitForExit(); Task.WaitAll(stdout, stderr);
                     string report=Path.Combine(StoreRoot,"jobs",request.JobId+".json");
                     try{if(File.Exists(report)){var result=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(ReadStoredText(report));if(result.ContainsKey("StopEncryptedStub")&&Convert.ToBoolean(result["StopEncryptedStub"]))DnsServiceHost.StopOwned();}}
-                    catch(Exception error){Logger.Log("[Encrypted DNS service stop] "+error.GetType().Name);try{var result=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(ReadStoredText(report));result["Message"]=Convert.ToString(result["Message"])+"\r\nService stop failed: "+error.GetType().Name;File.WriteAllText(report,new JavaScriptSerializer().Serialize(result),new UTF8Encoding(true));}catch{}}
+                    catch(Exception error){Logger.Log("[Encrypted DNS service stop] "+error.GetType().Name);try{var result=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(ReadStoredText(report));result["Message"]=Convert.ToString(result["Message"])+"\r\nService stop failed: "+error.GetType().Name;WriteJobReportAtomic(report,new JavaScriptSerializer().Serialize(result));}catch{}}
                     if (process.ExitCode != 0) Logger.Log("[System DNS] Helper failed; exit=" + process.ExitCode + ". See DNS operation result.");
                     return process.ExitCode;
                 }
@@ -204,8 +228,8 @@ namespace DevProxyApp
             var permissions=new DirectorySecurity();
             AddStoreRules(permissions,true);
             Directory.SetAccessControl(jobs,permissions);
-            File.WriteAllText(Path.Combine(jobs,request.JobId+".json"),
-                new JavaScriptSerializer().Serialize(new {Success=success,Message=message}),new UTF8Encoding(true));
+            WriteJobReportAtomic(Path.Combine(jobs,request.JobId+".json"),
+                new JavaScriptSerializer().Serialize(new {Success=success,Message=message}));
             return success?0:1;
         }
 
@@ -222,7 +246,9 @@ namespace DevProxyApp
         public static ProcessStartInfo EngineStart(string operation, string payload, string scriptPath) {
             if (operation != "Apply" && operation != "Restore" && operation != "ResetAll") throw new ArgumentException("Invalid operation.");
             string canonical = Convert.ToBase64String(Convert.FromBase64String(payload));
-            var psi = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe"));
+            string powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
+            if (!File.Exists(powershell)) throw new FileNotFoundException("Не найден powershell.exe для выполнения операции DNS.", powershell);
+            var psi = new ProcessStartInfo(powershell);
             psi.Arguments = "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File " + NativeShortcuts.Quote(scriptPath) + " -Operation " + operation + " -RequestBase64 " + canonical;
             psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.WindowStyle = ProcessWindowStyle.Hidden;
             psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
@@ -280,31 +306,99 @@ namespace DevProxyApp
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var reader = new StreamReader(stream, Encoding.UTF8, true)) return reader.ReadToEnd();
         }
-        public static string LastStatus() {
+        static bool TryReadState(out Dictionary<string, object> state, out bool missing, out string error) {
+            state = null; missing = false; error = null;
             string path = Path.Combine(StoreRoot, "state.json");
-            if (!File.Exists(path)) return "DevProxy ещё не применял системный DNS. Текущие настройки показаны в списке адаптеров.";
+            if (!File.Exists(path)) { missing = true; return false; }
             try {
-                var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadStoredText(path));
-                string value = Convert.ToString(state["Status"]);
-                if (state.ContainsKey("Kind") && Convert.ToString(state["Kind"]) == "ResetAll") {
-                    var resetLabels = new Dictionary<string,string> { {"Cleared","завершён"}, {"ClearFailed","выполнен частично — проверьте отчёт"}, {"Clearing","прерван — проверьте отчёт"}, {"Restored","прежние настройки возвращены"}, {"Released","возврат с пропусками"}, {"RollbackFailed","возврат не завершён — проверьте отчёт"} };
-                    return "Полный сброс DNS и NRPT: " + (resetLabels.ContainsKey(value)?resetLabels[value]:value) + ". Копия: " + Convert.ToString(state["ResetDirectory"]) + ".\r\nДля возврата нажмите «Восстановить прежний DNS».";
+                var parsed = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadStoredText(path));
+                object status;
+                if (parsed == null || !parsed.TryGetValue("Status", out status) || string.IsNullOrWhiteSpace(Convert.ToString(status))) {
+                    error = "журнал DNS повреждён";
+                    return false;
                 }
-                var labels = new Dictionary<string, string> { { "Applied", "Применён" }, { "Restored", "Восстановлен прежний DNS" }, { "Released", "Откат завершён с пропусками; внешние настройки сохранены" }, { "Prepared", "Подготовлен; требуется проверка или откат" }, { "Applying", "Применение прервано; выполните откат" }, { "RollbackFailed", "Откат не завершён — проверьте отчёт" } };
-                return "Последняя операция: " + (labels.ContainsKey(value) ? labels[value] : value) + ". DNS: " + Convert.ToString(state["Server"]) + ".\r\nЭто сохранённый результат операции; текущие DNS показаны в списке адаптеров.";
-            } catch (Exception ex) { return "Не удалось прочитать резервную копию: " + ex.GetType().Name; }
+                state = parsed;
+                return true;
+            } catch (Exception ex) {
+                error = ex.GetType().Name;
+                return false;
+            }
+        }
+        public static string EncryptedDnsStateError() {
+            Dictionary<string, object> state; bool missing; string error;
+            return TryReadState(out state, out missing, out error) || missing ? null : error;
+        }
+        public static List<RecoveryPreviewItem> PreviewRecovery() {
+            Dictionary<string, object> state; bool missing; string error;
+            if (!TryReadState(out state, out missing, out error)) {
+                if (missing) return new List<RecoveryPreviewItem>();
+                return new List<RecoveryPreviewItem> { new RecoveryPreviewItem { Item = "state.json", ProposedAction = "skip", SkipReason = "журнал DNS повреждён или недоступен: " + error } };
+            }
+            string status = Convert.ToString(state["Status"]);
+            if (status == "Restored" || status == "Released") return new List<RecoveryPreviewItem>();
+            string powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
+            if (!File.Exists(powershell)) return new List<RecoveryPreviewItem> { new RecoveryPreviewItem { Item = "DNS Windows", ProposedAction = "skip", SkipReason = "powershell.exe не найден" } };
+            string tempDir = Path.Combine(Path.GetTempPath(), "dagami-dns-preview-" + Guid.NewGuid().ToString("N"));
+            try {
+                Directory.CreateDirectory(tempDir);
+                string scriptPath = Path.Combine(tempDir, "SystemDns.ps1");
+                File.WriteAllText(scriptPath, Script(), new UTF8Encoding(true));
+                var psi = new ProcessStartInfo(powershell, "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File " + NativeShortcuts.Quote(scriptPath) + " -Operation Preview") {
+                    UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
+                    RedirectStandardOutput = true, RedirectStandardError = true,
+                    WorkingDirectory = Path.GetDirectoryName(powershell)
+                };
+                psi.EnvironmentVariables["PSModulePath"] = Path.Combine(psi.WorkingDirectory, "Modules");
+                using (var process = Process.Start(psi)) {
+                    if (process == null) return new List<RecoveryPreviewItem> { new RecoveryPreviewItem { Item = "DNS Windows", ProposedAction = "skip", SkipReason = "не удалось запустить preview" } };
+                    var stdout = Task.Factory.StartNew(() => process.StandardOutput.ReadToEnd());
+                    var stderr = Task.Factory.StartNew(() => process.StandardError.ReadToEnd());
+                    if (!process.WaitForExit(30000)) { try { process.Kill(); } catch { } return new List<RecoveryPreviewItem> { new RecoveryPreviewItem { Item = "DNS Windows", ProposedAction = "skip", SkipReason = "тайм-аут preview" } }; }
+                    Task.WaitAll(stdout, stderr);
+                    string raw = (stdout.Result ?? "").Trim();
+                    if (process.ExitCode != 0) return new List<RecoveryPreviewItem> { new RecoveryPreviewItem { Item = "DNS Windows", ProposedAction = "skip", SkipReason = "preview завершился с кодом " + process.ExitCode } };
+                    if (raw.Length == 0 || raw == "[]") return new List<RecoveryPreviewItem>();
+                    var serializer = new JavaScriptSerializer();
+                    if (raw.StartsWith("{")) {
+                        var single = serializer.Deserialize<RecoveryPreviewItem>(raw);
+                        return single == null ? new List<RecoveryPreviewItem>() : new List<RecoveryPreviewItem> { single };
+                    }
+                    return serializer.Deserialize<List<RecoveryPreviewItem>>(raw) ?? new List<RecoveryPreviewItem>();
+                }
+            } catch (Exception ex) {
+                return new List<RecoveryPreviewItem> { new RecoveryPreviewItem { Item = "DNS Windows", ProposedAction = "skip", SkipReason = ex.Message } };
+            } finally {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+        public static string LastStatus() {
+            Dictionary<string, object> state; bool missing; string error;
+            if (!TryReadState(out state, out missing, out error)) {
+                if (missing) return "DevProxy ещё не применял системный DNS. Текущие настройки показаны в списке адаптеров.";
+                return "Не удалось прочитать резервную копию (журнал повреждён или недоступен): " + error + ". Исходный файл сохранён для восстановления.";
+            }
+            string value = Convert.ToString(state["Status"]);
+            if (state.ContainsKey("Kind") && Convert.ToString(state["Kind"]) == "ResetAll") {
+                var resetLabels = new Dictionary<string,string> { {"Cleared","завершён"}, {"ClearFailed","выполнен частично — проверьте отчёт"}, {"Clearing","прерван — проверьте отчёт"}, {"Restored","прежние настройки возвращены"}, {"Released","возврат с пропусками"}, {"RollbackFailed","возврат не завершён — проверьте отчёт"} };
+                object resetDir; state.TryGetValue("ResetDirectory", out resetDir);
+                return "Полный сброс DNS и NRPT: " + (resetLabels.ContainsKey(value)?resetLabels[value]:value) + ". Копия: " + Convert.ToString(resetDir) + ".\r\nДля возврата нажмите «Восстановить прежний DNS».";
+            }
+            object server; state.TryGetValue("Server", out server);
+            var labels = new Dictionary<string, string> { { "Applied", "Применён" }, { "Restored", "Восстановлен прежний DNS" }, { "Released", "Откат завершён с пропусками; внешние настройки сохранены" }, { "Prepared", "Подготовлен; требуется проверка или откат" }, { "Applying", "Применение прервано; выполните откат" }, { "RollbackFailed", "Откат не завершён — проверьте отчёт" } };
+            return "Последняя операция: " + (labels.ContainsKey(value) ? labels[value] : value) + ". DNS: " + Convert.ToString(server) + ".\r\nЭто сохранённый результат операции; текущие DNS показаны в списке адаптеров.";
         }
         public static bool NeedsRestore() {
             string path=Path.Combine(StoreRoot,"state.json");if(!File.Exists(path))return false;
             var state=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(ReadStoredText(path));
-            object status;if(state==null||!state.TryGetValue("Status",out status))throw new IOException("Журнал DNS повреждён. Он сохранён для восстановления.");
+            object status;if(state==null||!state.TryGetValue("Status",out status)||string.IsNullOrWhiteSpace(Convert.ToString(status)))throw new IOException("Журнал DNS повреждён. Он сохранён для восстановления.");
             return Convert.ToString(status)!="Restored"&&Convert.ToString(status)!="Released";
         }
         public static string BriefStatus() {
-            string path=Path.Combine(StoreRoot,"state.json");
-            if(!File.Exists(path))return "не записывался приложением";
+            Dictionary<string, object> state; bool missing; string error;
+            if (!TryReadState(out state, out missing, out error)) {
+                return missing ? "не записывался приложением" : "журнал повреждён или недоступен (" + error + ")";
+            }
             try {
-                var state=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(ReadStoredText(path));
                 string status=Convert.ToString(state["Status"]);
                 if(state.ContainsKey("Kind") && Convert.ToString(state["Kind"])=="ResetAll")return status=="Cleared"?"общий DNS сброшен; NRPT удалены":status=="Restored"?"прежние настройки до сброса возвращены":"полный сброс: нужна проверка";
                 if(status=="Restored")return "прежние настройки восстановлены";
@@ -325,9 +419,14 @@ namespace DevProxyApp
                     verified++;
                 }
                 return verified>0?"записан "+(IPAddress.Parse(server).AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork?"IPv4: ":"IPv6: ")+string.Join(", ",servers):"последняя операция: правила NRPT";
-            } catch {return "не удалось проверить";}
+            } catch (Exception ex) { return "не удалось проверить (" + ex.GetType().Name + ")"; }
         }
-        public static bool EncryptedDnsActive(){try{string path=Path.Combine(StoreRoot,"state.json");if(!File.Exists(path))return false;var state=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(ReadStoredText(path));return state.ContainsKey("EncryptedStub")&&Convert.ToBoolean(state["EncryptedStub"])&&Convert.ToString(state["Status"])=="Applied";}catch{return false;}}
+        public static bool EncryptedDnsActive() {
+            Dictionary<string, object> state; bool missing; string error;
+            if (!TryReadState(out state, out missing, out error)) return false;
+            object encrypted;
+            return state.TryGetValue("EncryptedStub", out encrypted) && object.Equals(encrypted, true) && Convert.ToString(state["Status"]) == "Applied";
+        }
         public static bool MatchesServerFamily(string currentServers, string server) {
             return MatchesServerFamily(currentServers,new[]{server});
         }
@@ -359,7 +458,11 @@ namespace DevProxyApp
             Process process=null;
             bool exited=false;
             try {
-                process=Process.Start(psi);
+                try { process=Process.Start(psi); }
+                catch (Win32Exception ex) {
+                    if (ex.NativeErrorCode == 1223) throw new OperationCanceledException("Операция отменена в окне UAC. Изменения этим запросом не выполнялись.", ex);
+                    throw;
+                }
                 if(process==null)throw new SystemDnsOperationUnconfirmedException("Не удалось получить состояние помощника DNS.");
                 exited=process.WaitForExit(120000);
                 if(!exited)throw new SystemDnsOperationUnconfirmedException("Помощник DNS ещё работает. Проверьте его результат в разделе «DNS и сброс» перед повтором.");

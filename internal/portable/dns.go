@@ -4,10 +4,11 @@ package portable
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -39,13 +40,43 @@ func (c *Controller) DNSChange(ctx context.Context, operation, server, iface str
 	return value, e
 }
 
+func hasActiveWindowsDNSState(path string) (bool, error) {
+	stat, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("не удалось проверить журнал DNS Windows: %w", err)
+	}
+	if !stat.Mode().IsRegular() || stat.Size() > 4*1024*1024 {
+		return false, errors.New("некорректный файл журнала DNS Windows; он сохранён для восстановления")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false, fmt.Errorf("не удалось прочитать журнал DNS Windows: %w", err)
+	}
+	var state struct {
+		Status string `json:"Status"`
+	}
+	if err = json.Unmarshal(raw, &state); err != nil || strings.TrimSpace(state.Status) == "" {
+		return false, errors.New("журнал DNS Windows повреждён; он сохранён для восстановления")
+	}
+	return state.Status != "Restored" && state.Status != "Released", nil
+}
+
+func PreviewRecovery(ctx context.Context, dir string) ([]RecoveryPreviewItem, error) {
+	return previewDNSRecovery(ctx, dir)
+}
+
 func restoreRecordedDNS(ctx context.Context, dir string) (bool, error) {
-	if _, err := os.Stat(filepath.Join(dir, "dns-backup.json")); os.IsNotExist(err) {
-		return false, nil
-	} else if err != nil {
+	recorded, err := hasRecordedDNS(dir)
+	if err != nil {
 		return false, err
 	}
-	_, err := dnsChange(ctx, dir, "restore", "", "")
+	if !recorded {
+		return false, nil
+	}
+	_, err = dnsChange(ctx, dir, "restore", "", "")
 	return err == nil, err
 }
 

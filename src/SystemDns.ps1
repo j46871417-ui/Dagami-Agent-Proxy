@@ -1,5 +1,6 @@
-param([ValidateSet('Apply','Restore','ResetAll','Status')][string]$Operation='Status', [string]$RequestJson='{}', [string]$RequestBase64='', [switch]$LibraryOnly)
+param([ValidateSet('Apply','Restore','ResetAll','Status','Preview')][string]$Operation='Status', [ValidateSet('','Preview')][string]$Mode='', [string]$RequestJson='{}', [string]$RequestBase64='', [switch]$LibraryOnly)
 $ErrorActionPreference='Stop'
+if($Mode -eq 'Preview'){$Operation='Preview'}
 if($RequestBase64){$RequestJson=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($RequestBase64))}
 
 function Get-StoreRoot { Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'DevProxy-SystemDns' }
@@ -61,7 +62,13 @@ function Write-Json([string]$Path,$Value) {
     $temp=$Path+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
     try {
         $json=$Value | ConvertTo-Json -Depth 16
-        [IO.File]::WriteAllText($temp,$json,(New-Object Text.UTF8Encoding($false)))
+        $bytes=(New-Object Text.UTF8Encoding($false)).GetBytes($json)
+        $stream=$null
+        try {
+            $stream=New-Object IO.FileStream($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            $stream.Write($bytes,0,$bytes.Length)
+            $stream.Flush($true)
+        }finally{if($stream){$stream.Dispose()}}
         Protect-Path $temp
         if((Read-SharedText $temp) -ne $json){throw 'DNS backup integrity check failed.'}
         Publish-JsonFile $temp $Path
@@ -215,9 +222,53 @@ function Read-Family($Adapter,[string]$Family) {
     $source=if($static.Count){'Static'}else{'Dhcp'}
     [pscustomobject]@{Family=$Family;Source=$source;Servers=$static}
 }
+function Read-AdapterDnsMetadata($Adapter,[string[]]$Servers) {
+    $domain='';$searchList=@();$doh=@()
+    try {
+        if(Get-Command Get-DnsClient -ErrorAction SilentlyContinue){
+            $client=Get-DnsClient -InterfaceIndex $Adapter.InterfaceIndex -ErrorAction SilentlyContinue
+            if($client -and $client.PSObject.Properties['ConnectionSpecificSuffix']){$domain=[string]$client.ConnectionSpecificSuffix}
+        }
+    }catch{}
+    try {
+        if(Get-Command Get-DnsClientGlobalSetting -ErrorAction SilentlyContinue){
+            $global=Get-DnsClientGlobalSetting -ErrorAction SilentlyContinue
+            if($global -and $global.PSObject.Properties['SuffixSearchList'] -and $global.SuffixSearchList){$searchList=@($global.SuffixSearchList | ForEach-Object {[string]$_})}
+        }
+    }catch{}
+    try {
+        if($Servers.Count -and (Get-Command Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue)){
+            $doh=@(Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue | Where-Object {$_.ServerAddress -in $Servers} | ForEach-Object {
+                [pscustomobject]@{ServerAddress=[string]$_.ServerAddress;DohTemplate=[string]$_.DohTemplate;AllowFallbackToUdp=[bool]$_.AllowFallbackToUdp;AutoUpgrade=[bool]$_.AutoUpgrade}
+            })
+        }
+    }catch{}
+    [pscustomobject]@{Domain=$domain;SearchList=@($searchList);DohServers=@($doh)}
+}
 function Read-Adapter($Adapter) {
+    $families=@((Read-Family $Adapter 'IPv4'),(Read-Family $Adapter 'IPv6'))
+    $servers=@($families | ForEach-Object {@($_.Servers)} | Where-Object {$_} | Select-Object -Unique)
+    $meta=Read-AdapterDnsMetadata $Adapter $servers
     [pscustomobject]@{Guid=([guid]$Adapter.InterfaceGuid).ToString();Index=[int]$Adapter.InterfaceIndex;Alias=[string]$Adapter.Name;
-        Families=@((Read-Family $Adapter 'IPv4'),(Read-Family $Adapter 'IPv6'))}
+        Families=$families;Domain=[string]$meta.Domain;SearchList=@($meta.SearchList);DohServers=@($meta.DohServers)}
+}
+function Normalize-NrptNamespace([string]$Namespace) {
+    ([string]$Namespace).Trim().TrimEnd('.').ToLowerInvariant()
+}
+function Test-NrptNamespaceOverlap([string]$A,[string]$B) {
+    $na=Normalize-NrptNamespace $A
+    $nb=Normalize-NrptNamespace $B
+    if(-not $na -or -not $nb){return $false}
+    if($na -eq $nb){return $true}
+    if($na.StartsWith('.')){
+        $baseA=$na.Substring(1)
+        if($nb -eq $baseA -or $nb.EndsWith($na)){return $true}
+    }
+    if($nb.StartsWith('.')){
+        $baseB=$nb.Substring(1)
+        if($na -eq $baseB -or $na.EndsWith($nb)){return $true}
+    }
+    return $false
 }
 function Adapter-Fingerprint($Snapshot) {
     (@($Snapshot.Families | ForEach-Object {$_.Family+':'+$_.Source+':'+(@($_.Servers)-join ',')}) -join '|')
@@ -335,11 +386,11 @@ function New-Plan($Request) {
     if($Request.UseNrpt){
         $domains=@(Get-ProviderDomains ([string]$Request.Preset));$existing=@(Get-DnsClientNrptRule)
         foreach($domain in $domains){
-            $matches=@($existing | Where-Object {$_.Namespace -contains $domain})
+            $matches=@($existing | Where-Object { $rule=$_; @($rule.Namespace | Where-Object { Test-NrptNamespaceOverlap $_ $domain }).Count })
             if($matches.Count -eq 1 -and (@($matches[0].NameServers) -join ',') -eq (@(Get-ConfiguredServers $Request) -join ',')){$reused++;continue}
             if($matches.Count -and -not $Request.ReplaceExisting){throw "Conflicting NRPT rule for $domain. Enable replacement with backup or disable NRPT changes."}
             foreach($rule in $matches){
-                if(@($rule.Namespace | Where-Object {$_ -notin $domains}).Count){throw 'An overlapping rule also covers domains outside this preset. It will not be changed.'}
+                if(@($rule.Namespace | Where-Object { $ns=$_; -not @($domains | Where-Object { Test-NrptNamespaceOverlap $_ $ns }).Count }).Count){throw 'An overlapping rule also covers domains outside this preset. It will not be changed.'}
                 if(-not @($replace | Where-Object {$_.OriginalName -eq [string]$rule.Name}).Count){$replace+=Snapshot-Rule $rule}
             }
             $add+=$domain
@@ -349,7 +400,7 @@ function New-Plan($Request) {
     $managedFamilies=if($Request.EncryptedStub -and $Request.ChangeAdapters){@('IPv4','IPv6')}else{@($family)}
     [pscustomobject]@{Version=2;Status='Prepared';Id=[string]$Request.JobId;Server=[string]$Request.Server;Servers=@(Get-ConfiguredServers $Request);ServerFamily=$family;EncryptedStub=[bool]$Request.EncryptedStub;Preset=[string]$Request.Preset;
         ChangeAdapters=[bool]$Request.ChangeAdapters;UseNrpt=[bool]$Request.UseNrpt;ReplaceExisting=[bool]$Request.ReplaceExisting;ManagedFamilies=@($managedFamilies);StubIpv6=[bool]$Request.StubIpv6;
-        OriginalAdapters=$adapters;AppliedAdapters=@();PendingAdapter=$null;OriginalRules=$replace;
+        OriginalAdapters=$adapters;AppliedAdapters=@();PendingAdapter=$null;PendingFamilyExpected=$null;OriginalRules=$replace;
         RemovedRuleNames=@();PendingRemove=$null;NewNamespaces=$add;CreatedRules=@();ReusedRules=$reused;Tag=('DEVPROXY_SMARTDNS_V1:'+([string]$Request.JobId));Errors=@()}
 }
 function Restore-Adapter($Snapshot) {
@@ -362,6 +413,16 @@ function Restore-Adapter($Snapshot) {
     $actual=Read-Adapter $adapter
     $actual.Families=@($actual.Families | Where-Object {$_.Family -in @($Snapshot.Families.Family)})
     if((Adapter-Fingerprint $actual) -ne (Adapter-Fingerprint $Snapshot)){throw ('DNS restore verification failed for '+$Snapshot.Alias)}
+}
+function Get-ExpectedFamily($State,$original,$applied,[string]$FamilyName) {
+    if($applied.Count){return @($applied[0].Families | Where-Object Family -eq $FamilyName)}
+    if($State.PendingAdapter -eq $original.Guid -and $State.PSObject.Properties['PendingFamilyExpected'] -and $State.PendingFamilyExpected){
+        $pending=$State.PendingFamilyExpected
+        if([string]$pending.Guid -eq [string]$original.Guid -and [string]$pending.Family -eq $FamilyName){
+            return @([pscustomobject]@{Family=$FamilyName;Source='Static';Servers=@($pending.Servers)})
+        }
+    }
+    return @()
 }
 function Undo-State($State,[bool]$FailureRollback=$false,[bool]$KeepExternalChanges=$false) {
     $errors=New-Object 'Collections.Generic.List[string]'
@@ -381,7 +442,7 @@ function Undo-State($State,[bool]$FailureRollback=$false,[bool]$KeepExternalChan
                 $now=@($current.Families | Where-Object Family -eq $family.Family)[0]
                 $before=[pscustomobject]@{Families=@($family)}
                 if((Adapter-Fingerprint ([pscustomobject]@{Families=@($now)})) -eq (Adapter-Fingerprint $before)){continue}
-                $expected=@(if($applied.Count){$applied[0].Families | Where-Object Family -eq $family.Family})
+                $expected=@(Get-ExpectedFamily $State $original $applied ([string]$family.Family))
                 if(-not $FailureRollback -and $expected.Count -and
                     (Adapter-Fingerprint ([pscustomobject]@{Families=@($now)})) -ne (Adapter-Fingerprint ([pscustomobject]@{Families=@($expected[0])}))){
                     $message='DNS changed outside DevProxy: '+$original.Alias+' ('+$family.Family+')'
@@ -399,12 +460,20 @@ function Undo-State($State,[bool]$FailureRollback=$false,[bool]$KeepExternalChan
     $blocked=@()
     foreach($created in @($State.CreatedRules)){
         $found=@($rules | Where-Object {$_.Name -eq $created.Name})
-        if($found.Count -and ($found[0].Comment -ne $State.Tag -or (@($found[0].Namespace)-join ',') -ne $created.Namespace)){$errors.Add('An owned NRPT rule was edited outside DevProxy.');$blocked+=@([string]$created.Name)}
+        if($found.Count -and ($found[0].Comment -ne $State.Tag -or (@($found[0].Namespace)-join ',') -ne $created.Namespace)){
+            $message='An owned NRPT rule was edited outside DevProxy.'
+            if($KeepExternalChanges){$warnings.Add($message)}else{$errors.Add($message)}
+            $blocked+=@([string]$created.Name)
+        }
     }
     foreach($rule in @($rules | Where-Object {$_.Comment -eq $State.Tag})){
         if([string]$rule.Name -in $blocked){continue}
         try {
-            if((@($rule.NameServers | ForEach-Object {[string]$_}) -join ',') -ne (@(Get-ConfiguredServers $State) -join ',') -or @($rule.Namespace | Where-Object {$_ -notin $State.NewNamespaces}).Count){throw 'An owned NRPT rule was changed outside DevProxy.'}
+            if((@($rule.NameServers | ForEach-Object {[string]$_}) -join ',') -ne (@(Get-ConfiguredServers $State) -join ',') -or @($rule.Namespace | Where-Object {$_ -notin $State.NewNamespaces}).Count){
+                $message='An owned NRPT rule was changed outside DevProxy.'
+                if($KeepExternalChanges){$warnings.Add($message);continue}
+                throw $message
+            }
             Remove-DnsClientNrptRule -Name $rule.Name -Force -ErrorAction Stop
         }catch{$errors.Add($_.Exception.Message)}
     }
@@ -414,12 +483,16 @@ function Undo-State($State,[bool]$FailureRollback=$false,[bool]$KeepExternalChan
             $current=@(Get-DnsClientNrptRule)
             $present=@($current | Where-Object {$_.Name -eq $original.OriginalName -or ($original.RestoredName -and $_.Name -eq $original.RestoredName)})
             if($present.Count){
-                if((Rule-Fingerprint (Snapshot-Rule $present[0])) -ne (Rule-Fingerprint $original)){throw 'A previous NRPT rule was edited outside DevProxy.'}
+                if((Rule-Fingerprint (Snapshot-Rule $present[0])) -ne (Rule-Fingerprint $original)){
+                    $message='A previous NRPT rule was edited outside DevProxy.'
+                    if($KeepExternalChanges){$warnings.Add($message);continue}
+                    throw $message
+                }
                 continue
             }
             # Several baseline rules may cover the same namespace. Rules we
             # already restored (including before a retry) are not foreign.
-            $overlaps=@($current | Where-Object { $names=$_.Namespace; @($original.Namespace | Where-Object {$_ -in $names}).Count })
+            $overlaps=@($current | Where-Object { $names=$_.Namespace; @($original.Namespace | Where-Object { $origNs=$_; @($names | Where-Object { Test-NrptNamespaceOverlap $origNs $_ }).Count }).Count })
             $foreign=@($overlaps | Where-Object {
                 $candidate=$_
                 -not @($State.OriginalRules | Where-Object {
@@ -603,13 +676,17 @@ function Invoke-Apply($Request) {
             $state.PendingAdapter=$adapter.Guid;Save-State $state
             foreach($family in @($state.ManagedFamilies)){
                 $expected=if($state.EncryptedStub -and $family -eq 'IPv6'){@('::1')}else{@(Get-ConfiguredServers $state)}
+                $state | Add-Member -NotePropertyName PendingFamilyExpected -NotePropertyValue ([pscustomobject]@{Guid=$adapter.Guid;Family=$family;Servers=@($expected)}) -Force
+                Save-State $state
                 $dnsInput=@(Get-DnsClientServerAddress -InterfaceIndex $current.InterfaceIndex -AddressFamily $family -ErrorAction Stop)
                 if($dnsInput.Count -ne 1){throw ('DNS address family is unavailable for '+$adapter.Alias+': '+$family)}
                 Set-DnsClientServerAddress -InputObject $dnsInput[0] -ServerAddresses $expected -ErrorAction Stop
                 $servers=@(Get-DnsClientServerAddress -InterfaceIndex $current.InterfaceIndex -AddressFamily $family -ErrorAction Stop | ForEach-Object {$_.ServerAddresses} | Where-Object {$_} | Select-Object -Unique)
                 if(($servers -join ',') -ne ($expected -join ',')){throw ('DNS verification failed for '+$adapter.Alias+' ('+$family+'). Actual servers: '+($servers -join ', '))}
             }
-            $state.AppliedAdapters+=@(Read-Adapter $current);$state.PendingAdapter=$null;Save-State $state
+            $state.AppliedAdapters+=@(Read-Adapter $current);$state.PendingAdapter=$null
+            $state | Add-Member -NotePropertyName PendingFamilyExpected -NotePropertyValue $null -Force
+            Save-State $state
         }
         foreach($domain in @($state.NewNamespaces)){
             if(-not @(Get-DnsClientNrptRule | Where-Object {$_.Comment -eq $state.Tag -and $_.Namespace -contains $domain}).Count){throw 'NRPT verification failed.'}
@@ -634,16 +711,85 @@ function Invoke-Apply($Request) {
         throw ('Apply failed: '+$problem+'. Previous settings restored.')
     }
 }
-function Invoke-SystemDns($Request) {
+function Get-RecoveryPreview {
+    $items=New-Object 'Collections.Generic.List[object]'
+    $state=Read-State
+    if(-not $state -or $state.Status -in @('Restored','Released')){return @()}
+    $rules=@()
+    try {
+        if($state.Kind -eq 'ResetAll' -or $state.UseNrpt -or @($state.CreatedRules).Count -or @($state.OriginalRules).Count){$rules=@(Get-DnsClientNrptRule -ErrorAction Stop)}
+    }catch{}
+    foreach($original in @($state.OriginalAdapters)){
+        $applied=@($state.AppliedAdapters | Where-Object {$_.Guid -eq $original.Guid})
+        if($state.Kind -ne 'ResetAll' -and -not $applied.Count -and $state.PendingAdapter -ne $original.Guid){continue}
+        $devices=@()
+        try{$devices=@(Get-NetAdapter -IncludeHidden | Where-Object {([guid]$_.InterfaceGuid).ToString() -eq ([guid]$original.Guid).ToString()})}catch{}
+        if(-not $devices.Count){
+            $items.Add([pscustomobject]@{Item='Adapter: '+$original.Alias;Original='';Applied='';Current='';ProposedAction='skip';SkipReason='adapter missing'})
+            continue
+        }
+        $current=$null
+        try{$current=Read-Adapter $devices[0]}catch{
+            $items.Add([pscustomobject]@{Item='Adapter: '+$original.Alias;Original='';Applied='';Current='';ProposedAction='skip';SkipReason=$_.Exception.Message})
+            continue
+        }
+        foreach($family in @($original.Families)){
+            if($state.Kind -ne 'ResetAll' -and $state.PSObject.Properties['ManagedFamilies'] -and $family.Family -notin @($state.ManagedFamilies)){continue}
+            $origText=if($family.Source -eq 'Dhcp'){'DHCP'}else{(@($family.Servers)-join ', ')}
+            $now=@($current.Families | Where-Object Family -eq $family.Family)[0]
+            $nowText=if($now.Source -eq 'Dhcp'){'DHCP'}else{(@($now.Servers)-join ', ')}
+            $exp=@(Get-ExpectedFamily $state $original $applied ([string]$family.Family))
+            $expText=if($state.Kind -eq 'ResetAll'){'DHCP'}elseif($exp.Count){if($exp[0].Source -eq 'Dhcp'){'DHCP'}else{(@($exp[0].Servers)-join ', ')}}else{''}
+            $action='restore';$reason=''
+            if((Adapter-Fingerprint ([pscustomobject]@{Families=@($now)})) -eq (Adapter-Fingerprint ([pscustomobject]@{Families=@($family)}))){
+                $action='noop';$reason='already matches original'
+            }elseif($state.Kind -eq 'ResetAll' -and $now.Source -ne 'Dhcp'){
+                $action='skip';$reason='changed outside DevProxy'
+            }elseif($state.Kind -ne 'ResetAll' -and $exp.Count -and (Adapter-Fingerprint ([pscustomobject]@{Families=@($now)})) -ne (Adapter-Fingerprint ([pscustomobject]@{Families=@($exp[0])}))){
+                $action='skip';$reason='changed outside DevProxy'
+            }
+            $items.Add([pscustomobject]@{Item='Adapter: '+$original.Alias+' ('+$family.Family+')';Original=$origText;Applied=$expText;Current=$nowText;ProposedAction=$action;SkipReason=$reason})
+        }
+    }
+    foreach($created in @($state.CreatedRules)){
+        $found=@($rules | Where-Object {$_.Name -eq $created.Name})
+        if(-not $found.Count){continue}
+        $rule=$found[0]
+        $curServers=(@($rule.NameServers | ForEach-Object {[string]$_})-join ', ')
+        $appServers=(@(Get-ConfiguredServers $state)-join ', ')
+        $ns=(@($rule.Namespace)-join ', ')
+        $edited=($rule.Comment -ne $state.Tag -or $ns -ne $created.Namespace -or $curServers -ne $appServers)
+        $items.Add([pscustomobject]@{Item='NRPT (owned): '+$created.Namespace;Original='(absent)';Applied=$appServers;Current=$curServers;
+            ProposedAction=if($edited){'skip'}else{'remove'};SkipReason=if($edited){'edited outside DevProxy'}else{''}})
+    }
+    foreach($original in @($state.OriginalRules)){
+        if($state.Kind -ne 'ResetAll' -and $original.OriginalName -notin @($state.RemovedRuleNames) -and $state.PendingRemove -ne $original.OriginalName){continue}
+        $ns=(@($original.Namespace)-join ', ')
+        $origServers=(@($original.NameServers | ForEach-Object {[string]$_})-join ', ')
+        $present=@($rules | Where-Object {$_.Name -eq $original.OriginalName -or ($original.RestoredName -and $_.Name -eq $original.RestoredName)})
+        if($present.Count){
+            $curServers=(@($present[0].NameServers | ForEach-Object {[string]$_})-join ', ')
+            $same=((Rule-Fingerprint (Snapshot-Rule $present[0])) -eq (Rule-Fingerprint $original))
+            $items.Add([pscustomobject]@{Item='NRPT (backup): '+$ns;Original=$origServers;Applied='';Current=$curServers;
+                ProposedAction=if($same){'noop'}else{'skip'};SkipReason=if($same){'already matches original'}else{'edited outside DevProxy'}})
+        }else{
+            $items.Add([pscustomobject]@{Item='NRPT (backup): '+$ns;Original=$origServers;Applied='(removed)';Current='(absent)';ProposedAction='restore';SkipReason=''})
+        }
+    }
+    @($items.ToArray())
+}
+function Invoke-SystemDns($Request,$BeforeState=$null) {
     Validate-Request $Request;Assert-Administrator;Initialize-Store
     $mutex=New-Object Threading.Mutex($false,'Global\DevProxy.SystemDns.Operation')
     $owns=$false
     try{
         try{$owns=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$owns=$true}
         if(-not $owns){throw 'Another system DNS operation is still running.'}
+        $before=Read-State
+        if($BeforeState -is [ref]){$BeforeState.Value=$before}
         if($Request.Operation -eq 'Apply'){return Invoke-Apply $Request}
         if($Request.Operation -eq 'ResetAll'){return Invoke-ResetAll $Request}
-        $state=Read-State
+        $state=$before
         if(-not $state){throw 'There is no DevProxy DNS backup.'}
         if($state.Status -eq 'Restored'){return 'Previous DNS settings are already restored.'}
         if($state.Status -eq 'Released'){return ('DNS rollback completed with preserved external settings. Backup retained. Details: '+(@($state.Warnings)-join '; '))}
@@ -668,12 +814,17 @@ if($Operation -eq 'Status'){
     else{'{"Status":"NotConfigured"}'}
     exit 0
 }
+if($Operation -eq 'Preview'){
+    $preview=@(Get-RecoveryPreview)
+    ConvertTo-Json -InputObject $preview -Depth 6 -Compress
+    exit 0
+}
 $request=$null
 try {
     $request=$RequestJson | ConvertFrom-Json;Validate-Request $request
     if($request.Operation -ne $Operation){throw 'DNS operation mismatch.'}
-    $before=Read-State
-    $message=Invoke-SystemDns $request
+    $before=$null
+    $message=Invoke-SystemDns $request ([ref]$before)
     $stopStub=($request.Operation -eq 'Restore' -or ($request.Operation -eq 'Apply' -and -not $request.EncryptedStub)) -and $before -and $before.EncryptedStub -and (Test-NoLocalDnsReferences)
     Write-Json (Join-Path (Get-StoreRoot) ('jobs\'+$request.JobId+'.json')) ([pscustomobject]@{Success=$true;Message=$message;StopEncryptedStub=[bool]$stopStub})
     exit 0
