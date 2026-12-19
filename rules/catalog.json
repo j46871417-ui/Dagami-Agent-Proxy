@@ -1,0 +1,2867 @@
+{
+  "schema_version": 1,
+  "services": [
+    {
+      "id": "antigravity",
+      "name": "Antigravity & CloudCode",
+      "category": "ai-core",
+      "presets": [
+        "development",
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "aicode.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "smart-dns-only"
+          ]
+        },
+        {
+          "domain": "aicode.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "aiplatform.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "smart-dns-only"
+          ]
+        },
+        {
+          "domain": "aiplatform.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "antigravity-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "antigravity-unleash.goog",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "antigravity-unleash.goog",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "antigravity.google",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "antigravity.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "antigravity.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "businessaicode.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "cloudaicompanion.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "smart-dns-only"
+          ]
+        },
+        {
+          "domain": "cloudaicompanion.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "cloudcode-pa.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "cloudcode-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "cloudresourcemanager.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "smart-dns-only"
+          ]
+        },
+        {
+          "domain": "daily-cloudcode-pa.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "daily-cloudcode-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "developerconnect.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "smart-dns-only"
+          ]
+        },
+        {
+          "domain": "gemini-api-docs-mcp.dev",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "pac"
+          ]
+        }
+      ],
+      "route_group": "Google AI",
+      "probes": [
+        {
+          "host": "accounts.google.com",
+          "path": "/o/oauth2/v2/auth?client_id=dagami-connection-check.invalid&response_type=code",
+          "method": "GET",
+          "expected_status": [
+            400
+          ],
+          "source": "desktop+portable"
+        },
+        {
+          "host": "oauth2.googleapis.com",
+          "path": "/token",
+          "method": "POST",
+          "expected_status": [
+            400,
+            401
+          ],
+          "source": "desktop+portable"
+        },
+        {
+          "host": "www.googleapis.com",
+          "path": "/oauth2/v2/userinfo",
+          "method": "GET",
+          "expected_status": [
+            401
+          ],
+          "source": "desktop"
+        },
+        {
+          "host": "cloudcode-pa.googleapis.com",
+          "path": "/v1internal:fetchAvailableModels",
+          "method": "POST",
+          "expected_status": [
+            401
+          ],
+          "source": "desktop+portable"
+        },
+        {
+          "host": "daily-cloudcode-pa.googleapis.com",
+          "path": "/v1internal:loadCodeAssist",
+          "method": "POST",
+          "expected_status": [
+            401
+          ],
+          "source": "desktop"
+        },
+        {
+          "host": "aicode.googleapis.com",
+          "path": "/",
+          "method": "GET",
+          "expected_status": [
+            200,
+            401,
+            404
+          ],
+          "supplemental": true,
+          "source": "desktop"
+        }
+      ]
+    },
+    {
+      "id": "gemini",
+      "name": "Google Gemini & AI Studio",
+      "category": "ai-core",
+      "presets": [
+        "development",
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "ai.google",
+          "match": "suffix",
+          "scopes": [
+            "route-group"
+          ]
+        },
+        {
+          "domain": "ai.google.dev",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "ai.google.dev",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "ai.studio",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "aida.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "aisandbox-pa.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "aisandbox-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "aistudio.google.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "aistudio.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "alkalicore-pa.clients6.google.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "alkalicore-pa.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "alkalimakersuite-pa.clients6.google.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "alkalimakersuite-pa.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "alkalimakersuite-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "bard.google.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "bard.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "deepmind.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "deepmind.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "deepmind.google",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "deepmind.google",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "flow.google",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "flow.google.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "flow.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "gemini.app.google",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "gemini.google",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "gemini.google",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "gemini.google.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "gemini.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "gemini.gstatic.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "geminiweb-pa.clients.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "geminiweb-pa.clients6.google.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "geminiweb-pa.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "generativeai.google",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "generativeai.google",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "generativelanguage.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "generativelanguage.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "jules.google",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "jules.google.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "jules.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "labs.google",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "labs.google",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "labs.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "labstailwind-pa.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "labstailwind-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "labstailwind.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "labstailwind.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "labstailwind.pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "makersuite.google.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "makersuite.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "notebook.google",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "notebook.google.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "notebook.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "notebooklm-pa.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "notebooklm-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "notebooklm.google",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "notebooklm.google.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "notebooklm.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "notebooklm.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "opal.google",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "opal.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "proactivebackend-pa.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "proactivebackend-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "robinfrontend-pa.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "robinfrontend-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "stitch.withgoogle.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "webchannel-alkalimakersuite-pa.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "webchannel-labstailwind-pa.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "webchannel-notebooklm-pa.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "withgoogle.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        }
+      ],
+      "route_group": "Google AI",
+      "probes": [
+        {
+          "host": "gemini.google.com",
+          "path": "/app",
+          "method": "GET",
+          "expected_status": [
+            200,
+            302,
+            303,
+            307,
+            308
+          ],
+          "source": "desktop+portable"
+        },
+        {
+          "host": "geminiweb-pa.clients6.google.com",
+          "path": "/",
+          "method": "GET",
+          "expected_status": [
+            200,
+            400,
+            401,
+            404,
+            405
+          ],
+          "supplemental": true,
+          "source": "desktop"
+        }
+      ]
+    },
+    {
+      "id": "google-shared-auth",
+      "name": "Google Auth & Shared Assets",
+      "category": "ai-aux",
+      "presets": [
+        "development",
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "accounts.google.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "accounts.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "accounts.google.nl",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "accounts.google.ru",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "accounts.youtube.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "android.clients.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "android.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "apis.google.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "apis.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "appcatalyst.pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "apps.googleusercontent.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "assistant-s3-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "auth.byoid.goog",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "clientlog.cloud.google",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "clients3.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "clients4.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "nrpt",
+            "pac"
+          ]
+        },
+        {
+          "domain": "cloud.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "cloudsearch.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "consent.google.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "consent.google.com",
+          "match": "suffix",
+          "scopes": [
+            "route-group"
+          ]
+        },
+        {
+          "domain": "content-autofill.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "pac",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "content-push.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "content-storage.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "content.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "contribution.usercontent.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "credentialprovider.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "developerprofiles-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "device-provisioning.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "discoveryengine.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "discoveryengine.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "docs.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "drive-thirdparty.googleusercontent.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "drive.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "drive.usercontent.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "encrypted-tbn0.gstatic.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "fcm.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "fcmregistrations.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "feedback.googleusercontent.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "firebase.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "firebaseinstallations.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "firebaselogging.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "firebaserules.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "fonts.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "fonts.gstatic.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "geller-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "google.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "google.nl",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "google.ru",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "identitytoolkit.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "jnn-pa.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "lh3.google.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "lh3.googleusercontent.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "lh3.googleusercontent.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "lh4.googleusercontent.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "lh5.googleusercontent.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "lh6.googleusercontent.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "myaccount.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "oauth2.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "oauth2.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "ogads-pa.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "ogs.google.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "one.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "optimizationguide-pa.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "people-pa.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "people-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "phenotype.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "play.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "play.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "play.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "playintegrity.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "policies.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "push.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "recaptcha.google.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "recaptcha.net",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "sheets.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "signaler-pa.apis-tpczero.goog",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "signaler-pa.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "signaler-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "slides.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "smartlock.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "speech.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "speechs3proto2-pa.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "ssl.gstatic.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "ssl.gstatic.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "storage.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "suggestqueries.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "update.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "waa-pa.clients6.google.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "waa-pa.clients6.google.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "www.google.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "www.google.nl",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "www.google.ru",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "www.googleapis.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "www.googleapis.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "www.gstatic.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "www.gstatic.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "www.recaptcha.net",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        }
+      ],
+      "route_group": "Google AI"
+    },
+    {
+      "id": "openai",
+      "name": "OpenAI / ChatGPT / Codex",
+      "category": "ai-core",
+      "presets": [
+        "development",
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "ab.chatgpt.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "api.chatgpt.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "api.openai.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "auth.openai.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "chatgpt.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "chatgpt.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "featuregates.org",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "featuregates.org",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "oaistatic.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "oaistatic.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "oaiusercontent.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "oaiusercontent.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "openai.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "openai.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "statsig.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "statsig.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "statsigapi.net",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "statsigapi.net",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "webrtc.chatgpt.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "ws.chatgpt.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        }
+      ],
+      "route_group": "OpenAI",
+      "probes": [
+        {
+          "host": "api.openai.com",
+          "path": "/v1/models",
+          "method": "GET",
+          "expected_status": [
+            401
+          ],
+          "source": "desktop+portable"
+        },
+        {
+          "host": "chatgpt.com",
+          "path": "/robots.txt",
+          "method": "GET",
+          "expected_status": [
+            200
+          ],
+          "source": "desktop+portable"
+        }
+      ]
+    },
+    {
+      "id": "claude",
+      "name": "Anthropic Claude",
+      "category": "ai-core",
+      "presets": [
+        "development",
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "anthropic.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "anthropic.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "api.anthropic.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "claude.ai",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "claude.ai",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "claude.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "claude.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "platform.claude.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "www.claude.ai",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        }
+      ],
+      "route_group": "Claude",
+      "probes": [
+        {
+          "host": "api.anthropic.com",
+          "path": "/v1/models",
+          "method": "GET",
+          "expected_status": [
+            401
+          ],
+          "source": "desktop+portable"
+        },
+        {
+          "host": "claude.ai",
+          "path": "/",
+          "method": "HEAD",
+          "source": "portable"
+        }
+      ]
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "category": "ai-core",
+      "presets": [
+        "development",
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "api2.cursor.sh",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "cursor-cdn.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "cursor.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "smart-dns"
+          ]
+        },
+        {
+          "domain": "cursor.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "cursor.sh",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "cursorapi.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        },
+        {
+          "domain": "cursorvm.com",
+          "match": "suffix",
+          "scopes": [
+            "pac",
+            "route-group"
+          ]
+        }
+      ],
+      "route_group": "Cursor",
+      "probes": [
+        {
+          "host": "api2.cursor.sh",
+          "path": "/",
+          "method": "GET",
+          "expected_status": [
+            200,
+            400,
+            401,
+            404,
+            405
+          ],
+          "source": "desktop+portable"
+        },
+        {
+          "host": "cursor.com",
+          "path": "/",
+          "method": "HEAD",
+          "source": "portable"
+        }
+      ]
+    },
+    {
+      "id": "microsoft-copilot",
+      "name": "Microsoft Copilot & Auth",
+      "category": "ai-aux",
+      "presets": [
+        "development",
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "copilot.cloud.microsoft",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "pac"
+          ]
+        },
+        {
+          "domain": "copilot.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "copilot.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "copilot.microsoft.com",
+          "match": "exact",
+          "scopes": [
+            "dpi",
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "copilot.microsoft.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "cr.m365copilotapp.svc.cloud.microsoft",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "pac"
+          ]
+        },
+        {
+          "domain": "edgeservices.bing.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "pac"
+          ]
+        },
+        {
+          "domain": "live.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "live.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "m365.cloud.microsoft",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "pac"
+          ]
+        },
+        {
+          "domain": "microsoft.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "microsoftonline.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "microsoftonline.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "msftauth.net",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "msftauth.net",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "msftidentity.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "msftidentity.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "passport.net",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "passport.net",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "substrate.office.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "pac"
+          ]
+        },
+        {
+          "domain": "substrate.svc.cloud.microsoft",
+          "match": "exact",
+          "scopes": [
+            "nrpt",
+            "pac"
+          ]
+        },
+        {
+          "domain": "sydney.bing.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "sydney.bing.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "www.copilot.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "grok",
+      "name": "xAI Grok",
+      "category": "ai-aux",
+      "presets": [
+        "development",
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "cdn.grok.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "grok.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "grok.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "grokipedia.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "grokusercontent.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "spacex.ai",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "x.ai",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "x.ai",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistral",
+      "name": "Mistral AI",
+      "category": "ai-aux",
+      "presets": [
+        "development",
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "api.mistral.ai",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "auth.mistral.ai",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "chat.mistral.ai",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "console.mistral.ai",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "mistral.ai",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "v2.auth.mistral.ai",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "www.mistral.ai",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "perplexity",
+      "name": "Perplexity AI",
+      "category": "ai-aux",
+      "presets": [
+        "development",
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "perplexity.ai",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "perplexity.ai",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ai-ecosystem-aux",
+      "name": "Other AI & Developer Services",
+      "category": "ai-aux",
+      "presets": [
+        "development",
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "arena.ai",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "challenges.cloudflare.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "challenges.cloudflare.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "deepl.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "github.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "githubassets.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "githubusercontent.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "linguee.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "lmarena.ai",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "muse.ai",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "opencode.ai",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "openrouter.ai",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dagami-infra",
+      "name": "Dagami DNS Infrastructure",
+      "category": "ai-aux",
+      "presets": [
+        "development",
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "dns.dagami.ru",
+          "match": "exact",
+          "scopes": [
+            "dpi"
+          ]
+        },
+        {
+          "domain": "dns.magicdns.ru",
+          "match": "exact",
+          "scopes": [
+            "dpi"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "strava-preset",
+      "name": "Strava (Non-AI Full Preset)",
+      "category": "non-ai-preset",
+      "presets": [
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "cdn-1.strava.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "graphql.strava.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "strava.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "strava.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "www.strava.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "twitch-preset",
+      "name": "Twitch (Non-AI Full Preset)",
+      "category": "non-ai-preset",
+      "presets": [
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "gql.twitch.tv",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "ttvnw.net",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "ttvnw.net",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "twitch.tv",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "twitch.tv",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "usher.ttvnw.net",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "xbox-preset",
+      "name": "Xbox Live (Non-AI Full Preset)",
+      "category": "non-ai-preset",
+      "presets": [
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "xbox.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "xbox.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "xboxlive.com",
+          "match": "exact",
+          "scopes": [
+            "nrpt"
+          ]
+        },
+        {
+          "domain": "xboxlive.com",
+          "match": "suffix",
+          "scopes": [
+            "pac"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "maker-cad-preset",
+      "name": "Tinkercad / Arduino / Autodesk (Non-AI PAC Preset)",
+      "category": "non-ai-preset",
+      "presets": [
+        "full"
+      ],
+      "domains": [
+        {
+          "domain": "accounts.autodesk.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "api-reader-prd.tinkercad.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "app.arduino.cc",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "arduino.cc",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "cloud.arduino.cc",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "content.arduino.cc",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "create.arduino.cc",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "csg-prd.tinkercad.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "developer.api.autodesk.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "docs.arduino.cc",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "downloads.arduino.cc",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "editor.tinkercad.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "forum.arduino.cc",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "ibles-api.tinkercad.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "ibles-content.tinkercad.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "images.tinkercad.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "login.arduino.cc",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "profile.autodesk.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "projecthub.arduino.cc",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "static.tinkercad.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "supervision.autodesk.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "support.arduino.cc",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "tinkercad.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "www.arduino.cc",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        },
+        {
+          "domain": "www.tinkercad.com",
+          "match": "exact",
+          "scopes": [
+            "pac"
+          ]
+        }
+      ]
+    }
+  ],
+  "dns_diagnostics": {
+    "canary_domain": "use-application-dns.net",
+    "canary_note": "Standard RFC/Firefox DoH canary domain; declared for diagnostics, not yet enforced in C#.",
+    "benchmark_targets": [
+      "cloudcode-pa.googleapis.com",
+      "generativelanguage.googleapis.com"
+    ]
+  },
+  "apps": [
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "command": "antigravity",
+      "folder": "Antigravity",
+      "windows_exe": "Antigravity.exe",
+      "console": false,
+      "proxy_engine": "chromium"
+    },
+    {
+      "id": "antigravity-ide",
+      "name": "Antigravity IDE",
+      "command": "antigravity-ide",
+      "folder": "Antigravity IDE",
+      "windows_exe": "Antigravity IDE.exe",
+      "console": false,
+      "proxy_engine": "chromium"
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "command": "cursor",
+      "folder": "Cursor",
+      "windows_exe": "Cursor.exe",
+      "console": false,
+      "proxy_engine": "chromium"
+    },
+    {
+      "id": "codex",
+      "name": "Codex CLI",
+      "command": "codex",
+      "console": true,
+      "proxy_engine": "env"
+    },
+    {
+      "id": "codex-desktop",
+      "name": "Codex Desktop",
+      "folder": "Codex",
+      "windows_exe": "Codex.exe",
+      "console": false,
+      "proxy_engine": "chromium"
+    },
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "command": "claude",
+      "console": true,
+      "proxy_engine": "env"
+    },
+    {
+      "id": "claude-desktop",
+      "name": "Claude Desktop",
+      "command": "claude-desktop",
+      "folder": "Claude",
+      "windows_exe": "Claude.exe",
+      "console": false,
+      "proxy_engine": "chromium"
+    },
+    {
+      "id": "gemini-desktop",
+      "name": "Gemini Desktop",
+      "folder": "Gemini",
+      "windows_exe": "Gemini.exe",
+      "console": false,
+      "proxy_engine": "webview2-qt"
+    },
+    {
+      "id": "vscode",
+      "name": "Visual Studio Code",
+      "command": "code",
+      "folder": "Microsoft VS Code",
+      "windows_exe": "Code.exe",
+      "console": false,
+      "proxy_engine": "chromium"
+    },
+    {
+      "id": "windsurf",
+      "name": "Windsurf",
+      "command": "windsurf",
+      "folder": "Windsurf",
+      "windows_exe": "Windsurf.exe",
+      "console": false,
+      "proxy_engine": "chromium"
+    }
+  ],
+  "browsers": [
+    {
+      "id": "chrome",
+      "name": "Google Chrome",
+      "family": "chromium",
+      "exe": "chrome.exe",
+      "policy_key": "SOFTWARE\\Policies\\Google\\Chrome",
+      "settings_url": "chrome://settings/security",
+      "local_state_rel_paths": [
+        "Google\\Chrome\\User Data\\Local State"
+      ],
+      "doh_diagnostic": true,
+      "supports_proxy_launch": true,
+      "full": true
+    },
+    {
+      "id": "edge",
+      "name": "Microsoft Edge",
+      "family": "chromium",
+      "exe": "msedge.exe",
+      "policy_key": "SOFTWARE\\Policies\\Microsoft\\Edge",
+      "settings_url": "edge://settings/privacy",
+      "local_state_rel_paths": [
+        "Microsoft\\Edge\\User Data\\Local State"
+      ],
+      "doh_diagnostic": true,
+      "supports_proxy_launch": true,
+      "full": true
+    },
+    {
+      "id": "brave",
+      "name": "Brave",
+      "family": "chromium",
+      "exe": "brave.exe",
+      "policy_key": "SOFTWARE\\Policies\\BraveSoftware\\Brave",
+      "settings_url": "brave://settings/security",
+      "local_state_rel_paths": [
+        "BraveSoftware\\Brave-Browser\\User Data\\Local State"
+      ],
+      "doh_diagnostic": true,
+      "supports_proxy_launch": true,
+      "full": true
+    },
+    {
+      "id": "yandex",
+      "name": "Yandex Browser",
+      "family": "chromium",
+      "exe": "browser.exe",
+      "policy_key": "SOFTWARE\\Policies\\YandexBrowser",
+      "local_state_rel_paths": [
+        "Yandex\\YandexBrowser\\User Data\\Local State"
+      ],
+      "doh_diagnostic": true,
+      "supports_proxy_launch": true
+    },
+    {
+      "id": "opera",
+      "name": "Opera",
+      "family": "chromium",
+      "exe": "opera.exe",
+      "local_state_rel_paths": [
+        "Opera Software\\Opera Stable\\Local State",
+        "Opera Software\\Opera GX Stable\\Local State"
+      ],
+      "roaming": true,
+      "doh_diagnostic": true,
+      "supports_proxy_launch": true
+    },
+    {
+      "id": "vivaldi",
+      "name": "Vivaldi",
+      "family": "chromium",
+      "exe": "vivaldi.exe",
+      "policy_key": "SOFTWARE\\Policies\\Vivaldi",
+      "local_state_rel_paths": [
+        "Vivaldi\\User Data\\Local State"
+      ],
+      "doh_diagnostic": true,
+      "supports_proxy_launch": true
+    },
+    {
+      "id": "firefox",
+      "name": "Mozilla Firefox",
+      "family": "firefox",
+      "exe": "firefox.exe",
+      "policy_key": "SOFTWARE\\Policies\\Mozilla\\Firefox\\DNSOverHTTPS",
+      "settings_url": "about:preferences#privacy",
+      "firefox_root": "Mozilla\\Firefox",
+      "doh_diagnostic": true,
+      "supports_proxy_launch": false,
+      "full": true
+    },
+    {
+      "id": "waterfox",
+      "name": "Waterfox",
+      "family": "firefox",
+      "exe": "waterfox.exe",
+      "settings_url": "about:preferences#privacy",
+      "firefox_root": "Waterfox",
+      "doh_diagnostic": true,
+      "supports_proxy_launch": false
+    }
+  ]
+}

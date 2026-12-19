@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Experimental .NET 10 LTS evaluation project.
+    Production builds continue using .NET Framework 4.x csc.exe via cmd/dagami-build.
+    Do NOT assume this compiles unmodified: see README.md for migration blockers.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
+    <!-- Avoid manifest conflicts with legacy src/app.manifest -->
+    <NoWin32Manifest>true</NoWin32Manifest>
+    <BuildCli Condition="'$(BuildCli)' == ''">false</BuildCli>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(BuildCli)' != 'true'">
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <StartupObject>DevProxyApp.Program</StartupObject>
+    <AssemblyName>DagamiAgentProxy.Net10</AssemblyName>
+    <ApplicationIcon>../../assets/dagami-agent-proxy.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(BuildCli)' == 'true'">
+    <OutputType>Exe</OutputType>
+    <UseWindowsForms>false</UseWindowsForms>
+    <StartupObject>DevProxyApp.ConsoleProgram</StartupObject>
+    <AssemblyName>DagamiCli.Net10</AssemblyName>
+    <DefineConstants>$(DefineConstants);DAGAMI_CLI</DefineConstants>
+  </PropertyGroup>
+
+  <!-- Reuse existing src/*.cs without modifying them -->
+  <ItemGroup Condition="'$(BuildCli)' != 'true'">
+    <Compile Include="../../src/*.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(BuildCli)' == 'true'">
+    <Compile Include="../../src/*.cs"
+             Exclude="../../src/NativeUi.cs;../../src/FluentUi.cs;../../src/SimpleUi.cs;../../src/AntigravityUi.cs;../../src/AntigravityModelFeedback.cs;../../src/UpdateUi.cs;../../src/WinDivertPacketTest.cs" />
+  </ItemGroup>
+
+  <!-- Embedded resources matching cmd/dagami-build/main.go logical names -->
+  <ItemGroup>
+    <EmbeddedResource Include="../../src/SystemDns.ps1" LogicalName="DevProxy.SystemDns.ps1" />
+    <EmbeddedResource Include="../../assets/dagami-proxy-domains.txt" LogicalName="DevProxy.SelectiveDomains" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(BuildCli)' != 'true'">
+    <EmbeddedResource Include="../../assets/dagami-agent-proxy.ico" LogicalName="Dagami.AgentProxy.ico" />
+    <EmbeddedResource Include="../../assets/icon-64.png" LogicalName="Dagami.AgentProxy.png" />
+    <EmbeddedResource Include="../../browser-extension/popup.html" LogicalName="DevProxy.BrowserExtension.popup.html" />
+    <EmbeddedResource Include="../../browser-extension/popup.js" LogicalName="DevProxy.BrowserExtension.popup.js" />
+    <EmbeddedResource Include="../../browser-extension/route.js" LogicalName="DevProxy.BrowserExtension.route.js" />
+    <EmbeddedResource Include="../../browser-extension/background.js" LogicalName="DevProxy.BrowserExtension.background.js" />
+    <EmbeddedResource Include="../../browser-extension/manifest.json" LogicalName="DevProxy.BrowserExtension.manifest.json" />
+  </ItemGroup>
+
+  <!-- Windows-specific compatibility packages required on .NET 10 -->
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
+  </ItemGroup>
+</Project>
