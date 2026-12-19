@@ -1,9 +1,19 @@
-"""Daily online backup + 90-day retention; run as the service account."""
+"""Daily online backup + 90-day reports and 30-day route_statistics retention; run as the service account."""
 import os
 import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
+
+
+def _fsync_and_chmod(path, mode=0o600):
+    with open(path, 'r+b') as stream:
+        if hasattr(os, 'fchmod'):
+            os.fchmod(stream.fileno(), mode)
+        else:
+            os.chmod(path, mode)
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def maintain(database, now=None):
@@ -14,9 +24,20 @@ def maintain(database, now=None):
     snapshot = backup_dir/(time.strftime('%Y%m%d', time.gmtime(now))+'.sqlite')
     if not snapshot.exists():
         partial = snapshot.with_suffix('.partial')
-        with closing(sqlite3.connect(database, timeout=30)) as source, closing(sqlite3.connect(partial)) as target:
-            source.backup(target)
-        partial.replace(snapshot)
+        try:
+            with closing(sqlite3.connect(database, timeout=30)) as source, closing(sqlite3.connect(partial)) as target:
+                source.backup(target)
+            _fsync_and_chmod(partial, 0o600)
+            partial.replace(snapshot)
+            if hasattr(os, 'O_DIRECTORY'):
+                dir_fd = os.open(backup_dir, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
     with closing(sqlite3.connect(database, timeout=30)) as db:
         with db:
             db.execute('DELETE FROM reports WHERE created < ?', (now-90*86400,))

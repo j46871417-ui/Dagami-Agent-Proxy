@@ -24,8 +24,13 @@ MAX_BYTES = 32768
 
 
 def load(path):
+    if path.stat().st_size > MAX_BYTES:
+        raise ValueError(f"Catalogue file exceeds {MAX_BYTES} bytes limit")
     with path.open("rb") as stream:
-        return json.loads(stream.read(MAX_BYTES + 1)) if path.stat().st_size <= MAX_BYTES else None
+        raw = stream.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError(f"Catalogue file exceeds {MAX_BYTES} bytes limit")
+    return json.loads(raw)
 
 
 def public_ipv4(value):
@@ -170,7 +175,7 @@ def refresh(records, previous, now, lookup=resolve, verify=probe):
                     stamp = None
                 if stamp:
                     selected = [ip for ip in old.get("Addresses", []) if ip in addresses]
-            print(f'{record["Id"]}: {len(selected)}/{len(addresses)} адресов' + (" (предыдущая проверка)" if selected and all(not result.result() for result in results) else ""))
+            print(f'{record["Id"]}: {len(selected)}/{len(addresses)} addresses' + (" (previous check)" if selected and all(not result.result() for result in results) else ""))
             updated.append(dict(record, Addresses=selected, VerifiedAt=stamp if selected else None))
     return {"Version": 1, "Providers": updated}
 
@@ -183,6 +188,8 @@ def publish(path, document):
     try:
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
             os.fchmod(stream.fileno(), 0o644) if hasattr(os, "fchmod") else os.chmod(temporary, 0o644)
         os.replace(temporary, path)
     finally:

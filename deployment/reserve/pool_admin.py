@@ -32,13 +32,35 @@ def atomic(path, data, mode=0o600):
     fd, name = tempfile.mkstemp(prefix='.pool-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as file:
-            os.fchmod(file.fileno(), mode)
+            if hasattr(os, 'fchmod'):
+                os.fchmod(file.fileno(), mode)
+            else:
+                os.chmod(name, mode)
             file.write(data)
             file.flush()
             os.fsync(file.fileno())
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+def build_routes_payload(base, rows, paid_first):
+    """Build and validate the published routes.json payload without mutating base."""
+    routes = []
+    for row in rows:
+        if not row['enabled']:
+            continue
+        route = {'name': row['id'], 'proxy': row['url'], 'require_foreign': True}
+        if row['expires'] is not None:
+            route['expires_at'] = dt.datetime.fromtimestamp(row['expires'], UTC).isoformat()
+        routes.append(route)
+    combined = routes + base['routes'] if paid_first else base['routes'] + routes
+    if len(combined) > 32:
+        raise ValueError('Слишком много маршрутов.')
+    data = json.dumps({'source_ip': base['source_ip'], 'routes': combined}, separators=(',', ':'))
+    if len(data.encode('utf-8')) > 65536:
+        raise ValueError('Слишком большой список маршрутов.')
+    return data
 
 
 def proxy_url(value):
@@ -96,6 +118,8 @@ class Inventory:
         self.lock = threading.RLock()
         self.db = self.directory / 'providers.db'
         self.base = self.directory / 'base-routes.json'
+        self.last_publish_error = None
+        self.last_publish_ok_at = None
         with self.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS providers (id TEXT PRIMARY KEY, label TEXT NOT NULL, url TEXT NOT NULL, enabled INTEGER NOT NULL, expires REAL, priority INTEGER NOT NULL, created REAL NOT NULL)')
         os.chmod(self.db, 0o600)
@@ -103,18 +127,36 @@ class Inventory:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.db, timeout=5)
+        db = sqlite3.connect(self.db, timeout=5, isolation_level=None)
         try:
             db.execute('PRAGMA secure_delete=ON')
-            with db:
+            try:
                 yield db
+            except BaseException:
+                if db.in_transaction:
+                    db.execute('ROLLBACK')
+                raise
+            else:
+                if db.in_transaction:
+                    db.execute('COMMIT')
         finally:
             db.close()
 
+    def _select_rows(self, db):
+        db.row_factory = sqlite3.Row
+        return [dict(row) for row in db.execute('SELECT * FROM providers ORDER BY priority,created,id')]
+
+    def _publish_rows(self, rows, paid_first):
+        base = json.loads(self.base.read_text(encoding='utf-8'))
+        data = build_routes_payload(base, rows, paid_first)
+        destination = self.directory / 'routes.json'
+        if not destination.exists() or destination.read_text(encoding='utf-8') != data:
+            atomic(destination, data, 0o640)
+        return data
+
     def rows(self):
         with self.connect() as db:
-            db.row_factory = sqlite3.Row
-            return [dict(row) for row in db.execute('SELECT * FROM providers ORDER BY priority,created,id')]
+            return self._select_rows(db)
 
     def save(self, fields):
         label = fields.get('label', '').strip()
@@ -138,68 +180,126 @@ class Inventory:
                 raise ValueError()
         except ValueError:
             raise ValueError('Приоритет: от 1 до 9999; меньше — предпочтительнее.') from None
-        with self.lock, self.connect() as db:
-            if db.execute('SELECT COUNT(*) FROM providers').fetchone()[0] >= 24:
-                raise ValueError('Сначала удалите неиспользуемый прокси: в пуле уже 24 записи.')
-            identifier = 'paid_' + secrets.token_hex(8)
-            db.execute('INSERT INTO providers VALUES (?,?,?,?,?,?,?)', (identifier, label, url, 1, expires, priority, time.time()))
-        self.publish()
+        with self.lock:
+            now = time.time()
+            with self.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('DELETE FROM providers WHERE expires IS NOT NULL AND expires<=?', (now,))
+                if db.execute('SELECT COUNT(*) FROM providers').fetchone()[0] >= 24:
+                    raise ValueError('Сначала удалите неиспользуемый прокси: в пуле уже 24 записи.')
+                identifier = 'paid_' + secrets.token_hex(8)
+                db.execute('INSERT INTO providers VALUES (?,?,?,?,?,?,?)', (identifier, label, url, 1, expires, priority, now))
+                rows = self._select_rows(db)
+                try:
+                    self._publish_rows(rows, self.paid_first())
+                except Exception as error:
+                    self.last_publish_error = type(error).__name__
+                    raise
+            self.last_publish_error = None
+            self.last_publish_ok_at = now
         return identifier
 
     def change(self, fields):
         identifier, action = fields.get('id', ''), fields.get('action', '')
-        with self.lock, self.connect() as db:
-            row = db.execute('SELECT id FROM providers WHERE id=?', (identifier,)).fetchone()
-            if row is None:
-                raise ValueError('Запись уже удалена.')
-            if action == 'delete':
-                db.execute('DELETE FROM providers WHERE id=?', (identifier,))
-                # Secure delete prevents old plaintext credentials remaining in DB pages.
-            elif action in ('enable', 'disable'):
-                db.execute('UPDATE providers SET enabled=? WHERE id=?', (int(action == 'enable'), identifier))
-            elif action == 'expiry':
-                stamp = expiry(fields.get('days', ''), fields.get('until', ''))
-                db.execute('UPDATE providers SET expires=? WHERE id=?', (stamp, identifier))
-            else:
-                raise ValueError('Неизвестное действие.')
-        self.publish()
+        with self.lock:
+            now = time.time()
+            with self.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('DELETE FROM providers WHERE expires IS NOT NULL AND expires<=?', (now,))
+                row = db.execute('SELECT id FROM providers WHERE id=?', (identifier,)).fetchone()
+                if row is None:
+                    raise ValueError('Запись уже удалена.')
+                if action == 'delete':
+                    db.execute('DELETE FROM providers WHERE id=?', (identifier,))
+                    # Secure delete prevents old plaintext credentials remaining in DB pages.
+                elif action in ('enable', 'disable'):
+                    db.execute('UPDATE providers SET enabled=? WHERE id=?', (int(action == 'enable'), identifier))
+                elif action == 'expiry':
+                    stamp = expiry(fields.get('days', ''), fields.get('until', ''))
+                    db.execute('UPDATE providers SET expires=? WHERE id=?', (stamp, identifier))
+                else:
+                    raise ValueError('Неизвестное действие.')
+                rows = self._select_rows(db)
+                try:
+                    self._publish_rows(rows, self.paid_first())
+                except Exception as error:
+                    self.last_publish_error = type(error).__name__
+                    raise
+            self.last_publish_error = None
+            self.last_publish_ok_at = now
 
     def preference(self, paid_first):
         if paid_first not in ('yes', 'no'):
             raise ValueError('Некорректный режим.')
+        desired = paid_first == 'yes'
+        settings_path = self.directory / 'settings.json'
+        routes_path = self.directory / 'routes.json'
         with self.lock:
-            atomic(self.directory / 'settings.json', json.dumps({'paid_first': paid_first == 'yes'}))
-        self.publish()
+            now = time.time()
+            with self.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('DELETE FROM providers WHERE expires IS NOT NULL AND expires<=?', (now,))
+                rows = self._select_rows(db)
+                previous_routes = routes_path.read_text(encoding='utf-8') if routes_path.exists() else None
+                try:
+                    self._publish_rows(rows, desired)
+                except Exception as error:
+                    self.last_publish_error = type(error).__name__
+                    raise
+                try:
+                    atomic(settings_path, json.dumps({'paid_first': desired}))
+                except Exception as error:
+                    try:
+                        if previous_routes is None:
+                            routes_path.unlink(missing_ok=True)
+                        else:
+                            atomic(routes_path, previous_routes, 0o640)
+                    except OSError:
+                        pass
+                    self.last_publish_error = type(error).__name__
+                    raise
+            self.last_publish_error = None
+            self.last_publish_ok_at = now
 
     def paid_first(self):
         path = self.directory / 'settings.json'
-        return path.exists() and json.loads(path.read_text()).get('paid_first') is True
+        return path.exists() and json.loads(path.read_text(encoding='utf-8')).get('paid_first') is True
+
+    def drift(self, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            try:
+                base = json.loads(self.base.read_text(encoding='utf-8'))
+                rows = [row for row in self.rows() if row['expires'] is None or row['expires'] > now]
+                expected = build_routes_payload(base, rows, self.paid_first())
+            except (OSError, ValueError, sqlite3.Error, KeyError, TypeError) as error:
+                return 'Не удалось сформировать ожидаемый routes.json: ' + type(error).__name__
+            destination = self.directory / 'routes.json'
+            try:
+                actual = destination.read_text(encoding='utf-8')
+            except FileNotFoundError:
+                return 'Файл routes.json отсутствует.'
+            except OSError as error:
+                return 'Не удалось прочитать routes.json: ' + type(error).__name__
+            if actual != expected:
+                return 'Файл routes.json отличается от базы прокси.'
+            return None
 
     def publish(self, now=None):
         now = time.time() if now is None else now
         with self.lock:
-            with self.connect() as db:
-                db.execute('PRAGMA secure_delete=ON')
-                # Expiry deletes credentials as well as removing the active route.
-                db.execute('DELETE FROM providers WHERE expires IS NOT NULL AND expires<=?', (now,))
-            base = json.loads(self.base.read_text())
-            routes = []
-            for row in self.rows():
-                if not row['enabled']:
-                    continue
-                route = {'name': row['id'], 'proxy': row['url'], 'require_foreign': True}
-                if row['expires'] is not None:
-                    route['expires_at'] = dt.datetime.fromtimestamp(row['expires'], UTC).isoformat()
-                routes.append(route)
-            routes = routes + base['routes'] if self.paid_first() else base['routes'] + routes
-            if len(routes) > 32:
-                raise ValueError('Слишком много маршрутов.')
-            data = json.dumps({'source_ip': base['source_ip'], 'routes': routes}, separators=(',', ':'))
-            if len(data.encode()) > 65536:
-                raise ValueError('Слишком большой список маршрутов.')
-            destination = self.directory / 'routes.json'
-            if not destination.exists() or destination.read_text() != data:
-                atomic(destination, data, 0o640)
+            try:
+                with self.connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    # Expiry deletes credentials as well as removing the active route.
+                    db.execute('DELETE FROM providers WHERE expires IS NOT NULL AND expires<=?', (now,))
+                    rows = self._select_rows(db)
+                    self._publish_rows(rows, self.paid_first())
+            except Exception as error:
+                self.last_publish_error = type(error).__name__
+                raise
+            self.last_publish_error = None
+            self.last_publish_ok_at = now
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -286,10 +386,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def dashboard(self, message=''):
         inventory = self.server.inventory
-        inventory.publish()
+        publish_error = ''
+        try:
+            inventory.publish()
+        except Exception as error:
+            publish_error = 'Ошибка публикации routes.json (' + type(error).__name__ + '). Проверьте конфигурацию и лимиты маршрутов.'
+        drift_issue = inventory.drift()
+        banner = ''
+        if publish_error or drift_issue or inventory.last_publish_error:
+            detail = publish_error or drift_issue or ('Последняя ошибка публикации: ' + str(inventory.last_publish_error))
+            banner = '<section role="alert"><strong>Расхождение конфигурации:</strong> ' + html.escape(detail) + '</section>'
         csrf = '<input type="hidden" name="csrf" value="' + self.server.csrf + '">'
         try:
-            health = json.loads(self.server.health_file.read_text())
+            health = json.loads(self.server.health_file.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             health = {}
         cards = []
@@ -303,14 +412,14 @@ class Handler(BaseHTTPRequestHandler):
                 fresh = False
                 try:
                     fresh = time.time() - dt.datetime.fromisoformat(state.get('checked', '').replace('Z', '+00:00')).timestamp() < 180
-                except ValueError:
+                except (ValueError, TypeError):
                     pass
                 checked.append(service + ': ' + ('работает' if state.get('up') and fresh else 'не проверен / недоступен'))
             form = '<form method="post" action="/change">' + csrf + '<input type="hidden" name="id" value="' + row['id'] + '">'
             cards.append('<section><h2>' + label + '</h2><p>' + status + ' · до ' + until + ' · приоритет ' + str(row['priority']) + '</p><p>' + ' · '.join(checked) + '</p>' + form + '<button name="action" value="' + ('disable' if row['enabled'] else 'enable') + '">' + ('Выключить' if row['enabled'] else 'Включить') + '</button><button name="action" value="delete">Удалить</button></form>' + '<details><summary>Изменить срок</summary>' + form + '<label>Новый срок, дней <input name="days" type="number" min="1" max="3650"></label><label>или до (Екатеринбург) <input name="until" type="datetime-local"></label><button name="action" value="expiry">Сохранить срок</button></form></details></section>')
         preference = '<section><h2>Приватный пул · только по ключу</h2><p>Эти прокси доступны в приложении через отдельную кнопку «Приватные прокси». Публичные прокси работают отдельно и не требуют ключа Dagami.</p></section>'
         add = '<h2>Добавить приватный прокси</h2><form method="post" action="/add">' + csrf + '<label>Название <input name="label" required maxlength="80" placeholder="Например, запасной №1"></label><p>Вставьте готовый URL или заполните поля ниже.</p><label>Готовый URL <input name="url" type="password" autocomplete="new-password" placeholder="https://login:password@host:port"></label><br><label>Протокол <select name="protocol">' + ''.join('<option>' + value + '</option>' for value in ('http', 'https', 'socks5', 'socks5h', 'socks4', 'socks4a', 'socks5s')) + '</select></label><label>Сервер <input name="host" autocomplete="off"></label><label>Порт <input name="port" type="number" min="1" max="65535"></label><label>Логин <input name="username" autocomplete="off"></label><label>Пароль <input name="password" type="password" autocomplete="new-password"></label><br><label>Срок, дней <input name="days" type="number" min="1" max="3650"></label><label>или до (Екатеринбург) <input name="until" type="datetime-local"></label><label>Приоритет среди платных прокси <input name="priority" type="number" value="100" min="1" max="9999"></label><button>Добавить и проверить</button></form>'
-        return page('<h1>Мои приватные прокси</h1><p>Реквизиты остаются на сервере и не передаются приложению. Просроченные записи удаляются автоматически. Время — Екатеринбург. Статусы ниже — проверки резервного зарубежного узла; основной проверяет свои маршруты независимо.</p><p role="status">' + html.escape(message) + '</p>' + preference + ''.join(cards) + add + '<p>HTTP CONNECT, HTTPS, SOCKS4/4a, SOCKS5/5h и SOCKS5 over TLS. Для Google/OpenAI сохраняется сквозной TLS. Для включения требуется проверенный зарубежный выход.</p>')
+        return page('<h1>Мои приватные прокси</h1><p>Реквизиты остаются на сервере и не передаются приложению. Просроченные записи удаляются автоматически. Время — Екатеринбург. Статусы ниже — проверки резервного зарубежного узла; основной проверяет свои маршруты независимо.</p>' + banner + '<p role="status">' + html.escape(message) + '</p>' + preference + ''.join(cards) + add + '<p>HTTP CONNECT, HTTPS, SOCKS4/4a, SOCKS5/5h и SOCKS5 over TLS. Для Google/OpenAI сохраняется сквозной TLS. Для включения требуется проверенный зарубежный выход.</p>')
 
 
 def page(content):
@@ -329,17 +438,23 @@ def main():
     if not password_file.exists():
         atomic(password_file, secrets.token_urlsafe(32))
     server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
-    server.password = password_file.read_text().strip()
+    server.password = password_file.read_text(encoding='utf-8').strip()
     server.session, server.csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     server.inventory = inventory
     server.health_file = Path(args.health_file)
     def expire():
+        failed = False
         while True:
             time.sleep(1)
             try:
                 inventory.publish()
+                if failed:
+                    print('Pool publication recovered', flush=True)
+                failed = False
             except Exception:
-                print('Pool publication failed; retaining previous configuration', flush=True)
+                if not failed:
+                    print('Pool publication failed; retaining previous configuration', flush=True)
+                failed = True
     threading.Thread(target=expire, daemon=True).start()
     server.serve_forever()
 

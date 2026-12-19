@@ -18,11 +18,11 @@ def sync():
     for route in value['routes']:
         if not route.get('name', '').startswith('paid_') or route.get('require_foreign') is not True:
             raise ValueError('invalid provider route')
-    base = json.loads(Path('/etc/dagami-reserve/base-routes.json').read_text())
+    base = json.loads(Path('/etc/dagami-reserve/base-routes.json').read_text(encoding='utf-8'))
     base['routes'] = value['routes'] + base['routes'] if value.get('paid_first') is True else base['routes'] + value['routes']
     destination = Path('/var/lib/dagami-pool/routes.json')
     data = json.dumps(base, separators=(',', ':'))
-    if not destination.exists() or destination.read_text() != data:
+    if not destination.exists() or destination.read_text(encoding='utf-8') != data:
         atomic(destination, data, 0o640)
 
 

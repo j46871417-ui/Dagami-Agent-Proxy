@@ -1,10 +1,11 @@
 --- a/dagami_menu.py
 +++ b/dagami_menu.py
-@@ -1,27 +1,27 @@
+@@ -1,27 +1,28 @@
  """Private Dagami screens, persistent navigation and serialized user actions."""
  import asyncio
 +import bot_access
  import dataclasses
++import hmac
  import html
  import json
  import logging
@@ -32,7 +33,7 @@
  log = logging.getLogger('dagami_menu')
  ADMIN_IDS = set()
 
-@@ -88,102 +88,53 @@
+@@ -88,102 +89,53 @@
      return updated
 
 
@@ -178,7 +179,7 @@
 
 
  class DagamiMenu:
-@@ -254,22 +205,60 @@
+@@ -254,22 +206,60 @@
              self.ns['authorize_user'](uid, target.from_user.username, target.from_user.first_name, role='dagami')
          return True
 
@@ -252,7 +253,7 @@
 
      async def retire_previous(self, uid, previous_id, session):
          if not previous_id or not session.message_id or previous_id == session.message_id:
-@@ -321,7 +310,7 @@
+@@ -321,7 +311,7 @@
                  action = 'help'
                  session.navigate('home')
              try:
@@ -261,7 +262,7 @@
                  if allowed is not True:
                      await self.retire_previous(uid, previous_id, session)
                      return await self.ack(call, 'Проверка Telegram временно недоступна. Повторите позже.' if allowed is None else 'Подпишитесь и на канал, и на группу.' if session.view == 'gate' else 'Нет доступа.')
-@@ -334,7 +323,7 @@
+@@ -334,7 +324,7 @@
                      await self.ack(call, 'Меню обновлено.' if recovering else None)
                  if action in ('home', 'check'):
                      session.navigate('home')
@@ -270,8 +271,9 @@
                      session.navigate(action)
                  elif action == 'back':
                      session.back()
-@@ -364,19 +353,16 @@
-                     if session.view != 'renew' or not token or token != session.confirm_token:
+@@ -364,19 +354,16 @@
+-                    if session.view != 'renew' or not token or token != session.confirm_token:
++                    if session.view != 'renew' or not token or not hmac.compare_digest(token.encode('utf-8'), session.confirm_token.encode('utf-8')):
                          return await self.ack(call, 'Откройте подтверждение заново.')
                      if self.clock() > session.confirm_until:
 -                        await self.ack(call, 'Подтверждение устарело. Подтвердите перевыпуск ещё раз.')
@@ -293,7 +295,7 @@
                      session.navigate('home')
                  else:
                      return
-@@ -390,7 +376,7 @@
+@@ -390,7 +377,7 @@
                  # Reusing the current message prevents a burst of duplicate error messages.
                  try:
                      await self.ns['bot'].edit_message_text(chat_id=uid, message_id=session.message_id,
@@ -302,7 +304,7 @@
                          reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[types.InlineKeyboardButton(text='🏠В меню', callback_data=f'dgm:{session.revision}:home')]]),parse_mode=None)
                  except Exception:
                      pass
-@@ -414,10 +400,14 @@
+@@ -414,10 +401,14 @@
              try:
                  if state:
                      await state.clear()
@@ -319,7 +321,7 @@
                  await self.show_current(message, session)
                  await self.retire_previous(uid, previous_id, session)
              except TelegramForbiddenError:
-@@ -430,9 +420,9 @@
+@@ -430,9 +421,9 @@
 
  def legacy_action(value):
      if value in ('main_menu', 'menu_dagami_view', 'agw3:menu'):return 'home'
@@ -331,7 +333,7 @@
      if value.startswith('dagami_instructions_'):return 'help'
      if value in ('dagami_rules',):return 'rules'
      if value in ('dagami_donate',):return 'donate'
-@@ -452,19 +442,8 @@
+@@ -452,19 +443,8 @@
      ADMIN_IDS = set(ns['ADMIN_IDS'])
      from account_store import get, issue, cooldown
      from bot_bridge import GatewayClient
@@ -351,7 +353,7 @@
          def issue(self, uid, force=False):
              try:
                  previous = get(uid, cfg)
-@@ -490,6 +469,8 @@
+@@ -490,6 +470,8 @@
                  value = event.data or ''
                  if value.startswith(('admin_', 'usadmin:')) and event.from_user.id != ns['ADMIN_ID']:
                      return await event.answer('Доступ только у владельца бота.', show_alert=True)
@@ -360,7 +362,7 @@
                  mapped = legacy_action(value)
                  if value.startswith('dgm:') or mapped is not None:
                      return await menu.callback(event, mapped)
-@@ -499,7 +480,9 @@
+@@ -499,7 +481,9 @@
                  if command in ('/start', '/proxy', '/route', '/copy', '/help', '/key', '/license', '/warp'):
                      # Preserve the existing BrightVPN/admin root; its proxy buttons open Dagami.
                      keep_root = command == '/start' and (event.from_user.id in ns['ADMIN_IDS'] or (ns['is_user_authorized'](event.from_user.id) and ns['get_user_role'](event.from_user.id) == 'full'))
@@ -371,7 +373,7 @@
                          return await menu.command(event, command[1:], state)
                  elif event.chat.type == 'private' and event.from_user.id not in ns['ADMIN_IDS']:
                      entered = (event.text or '').strip()
-@@ -513,8 +496,20 @@
+@@ -513,8 +497,20 @@
      ns['dp'].callback_query.outer_middleware(MenuMiddleware())
      ns['dp'].message.outer_middleware(MenuMiddleware())
      ns['_dagami_menu'] = menu

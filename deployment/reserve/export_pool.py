@@ -10,5 +10,5 @@ if __name__ == '__main__':
     value = json.loads(raw)
     routes = [route for route in value['routes'] if route['name'].startswith('paid_')]
     settings = Path('/var/lib/dagami-pool/settings.json')
-    paid_first = settings.exists() and json.loads(settings.read_text()).get('paid_first') is True
+    paid_first = settings.exists() and json.loads(settings.read_text(encoding='utf-8')).get('paid_first') is True
     print(json.dumps({'version': 1, 'routes': routes, 'paid_first': paid_first}, separators=(',', ':')))

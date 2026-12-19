@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 import unittest
 
 spec = importlib.util.spec_from_file_location('pool_admin', Path(__file__).with_name('pool_admin.py'))
@@ -91,6 +92,72 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(response.status, 401)
         self.assertIn('Войдите заново', content)
         self.assertNotIn('Запрещено', content)
+
+    def test_failed_publish_rolls_back_db_and_settings(self):
+        original_routes = (self.root / 'routes.json').read_text(encoding='utf-8')
+        with patch.object(pool, 'atomic', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                self.inventory.save({'label': 'RollbackFixture', 'url': 'https://user:SECRET@8.8.8.8:443'})
+        self.assertEqual(self.inventory.rows(), [])
+        self.assertEqual((self.root / 'routes.json').read_text(encoding='utf-8'), original_routes)
+        self.assertEqual(self.inventory.last_publish_error, 'OSError')
+
+        # Save one valid entry, then make preference publish fail and ensure settings.json is untouched.
+        identifier = self.inventory.save({'label': 'Kept', 'url': 'socks5://8.8.8.8:1080'})
+        self.assertIsNone(self.inventory.last_publish_error)
+        self.assertIsNotNone(self.inventory.last_publish_ok_at)
+        self.assertFalse((self.root / 'settings.json').exists())
+        with patch.object(pool, 'atomic', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                self.inventory.preference('yes')
+        self.assertFalse((self.root / 'settings.json').exists())
+        self.assertEqual(self.inventory.last_publish_error, 'OSError')
+
+        # Exceeding 32 routes rolls back DB mutation as well.
+        base = {'source_ip': '1.1.1.1', 'routes': [{'name': f'base_{i}', 'proxy': ''} for i in range(31)]}
+        (self.root / 'base-routes.json').write_text(json.dumps(base), encoding='utf-8')
+        with self.assertRaises(ValueError):
+            self.inventory.save({'label': 'TooMany', 'url': 'socks5://8.8.4.4:1080'})
+        self.assertEqual([r['id'] for r in self.inventory.rows()], [identifier])
+
+    def test_drift_detection_and_dashboard_banner(self):
+        self.inventory.save({'label': 'Fixture', 'url': 'socks5://8.8.8.8:1080'})
+        self.assertIsNone(self.inventory.drift())
+        routes_path = self.root / 'routes.json'
+        routes_path.write_text('{"source_ip":"1.1.1.1","routes":[]}', encoding='utf-8')
+        self.assertIsNotNone(self.inventory.drift())
+        routes_path.unlink()
+        self.assertIsNotNone(self.inventory.drift())
+        self.inventory.publish()
+        self.assertIsNone(self.inventory.drift())
+
+        # Dashboard must display an error banner instead of crashing when publish fails.
+        server = pool.ThreadingHTTPServer(('127.0.0.1', 0), pool.Handler)
+        server.inventory = self.inventory
+        server.password, server.session, server.csrf = 'PASS', 'SESSION', 'CSRF'
+        server.health_file = self.root / 'health.json'
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        client = http.client.HTTPConnection('127.0.0.1', server.server_port)
+        self.addCleanup(client.close)
+        with patch.object(self.inventory, 'publish', side_effect=OSError('boom')):
+            client.request('GET', '/', headers={'Cookie': 'dagami_pool_owner_v2=SESSION'})
+            response = client.getresponse()
+            content = response.read().decode('utf-8')
+        self.assertEqual(response.status, 200)
+        self.assertIn('Расхождение конфигурации', content)
+        self.assertIn('OSError', content)
+
+    def test_build_routes_payload_limits(self):
+        base = {'source_ip': '1.1.1.1', 'routes': [{'name': f'b{i}', 'proxy': ''} for i in range(32)]}
+        with self.assertRaises(ValueError):
+            pool.build_routes_payload(base, [{'id': 'paid_1', 'url': 'socks5://8.8.8.8:1080', 'enabled': 1, 'expires': None}], False)
+        self.assertEqual(len(base['routes']), 32)
+        huge_base = {'source_ip': '1.1.1.1', 'routes': [{'name': 'x' * 70000, 'proxy': ''}]}
+        with self.assertRaises(ValueError):
+            pool.build_routes_payload(huge_base, [], False)
 
 
 if __name__ == '__main__':

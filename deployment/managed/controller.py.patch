@@ -22,7 +22,7 @@
 +            managed = header.startswith("Dagami-Local ")
 +            if managed:
 +                key, login = header[len("Dagami-Local "):].split(".", 1)
-+                if not hmac.compare_digest(key, self.managed_bridge_key):return 407,{}
++                if not hmac.compare_digest(key.encode('utf-8'), self.managed_bridge_key.encode('utf-8')):return 407,{}
 +            elif self.allow_legacy and header.lower().startswith("basic "):
 +                login,password=base64.b64decode(header[6:], validate=True).decode().split(":",1)
 +            else:
