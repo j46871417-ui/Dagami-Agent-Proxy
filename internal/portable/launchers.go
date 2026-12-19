@@ -38,6 +38,8 @@ type LauncherStatus struct {
 var ownedDigest = regexp.MustCompile(`\A[a-f0-9]{64}\z`)
 var safeAppID = regexp.MustCompile(`\A[A-Za-z0-9_-]{1,80}\z`)
 
+const maxDigestBytes = 64 * 1024 * 1024
+
 func fileDigest(path string) (string, error) {
 	f, e := os.Open(path)
 	if e != nil {
@@ -45,8 +47,12 @@ func fileDigest(path string) (string, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, e = io.Copy(h, io.LimitReader(f, 64*1024*1024+1)); e != nil {
+	n, e := io.Copy(h, io.LimitReader(f, maxDigestBytes+1))
+	if e != nil {
 		return "", e
+	}
+	if n > maxDigestBytes {
+		return "", errors.New("файл превышает допустимый размер 64 МиБ")
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -142,6 +148,10 @@ func regularParents(base, path string) error {
 }
 
 func allowedOwnedFile(file ownedLauncherFile, allowed map[string]string) error {
+	return allowedOwnedFileCached(file, allowed, nil)
+}
+
+func allowedOwnedFileCached(file ownedLauncherFile, allowed map[string]string, digestCache map[string]string) error {
 	path, e := filepath.Abs(file.Path)
 	if e != nil || path != file.Path || allowed[path] == "" || !ownedDigest.MatchString(file.Hash) {
 		return errors.New("журнал содержит посторонний путь")
@@ -159,9 +169,20 @@ func allowedOwnedFile(file ownedLauncherFile, allowed map[string]string) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("управляемый файл заменён ссылкой или каталогом")
 	}
-	hash, e := fileDigest(path)
-	if e != nil {
-		return e
+	var hash string
+	if digestCache != nil {
+		if cached, ok := digestCache[path]; ok {
+			hash = cached
+		}
+	}
+	if hash == "" {
+		hash, e = fileDigest(path)
+		if e != nil {
+			return e
+		}
+		if digestCache != nil {
+			digestCache[path] = hash
+		}
 	}
 	if hash != file.Hash && (file.Prior == "" || hash != file.Prior) {
 		return errors.New("управляемый файл изменён вне Dagami; сохранён")
@@ -287,7 +308,7 @@ func (c *Controller) LauncherStatus(id string) LauncherStatus {
 	if e != nil {
 		return LauncherStatus{Issue: e.Error()}
 	}
-	return c.launcherStatus(j, id)
+	return c.launcherStatusCached(j, id, nil)
 }
 
 // Read the journal once when rendering the entire application list.
@@ -301,15 +322,16 @@ func (c *Controller) LauncherRepairNeeded(apps []App) bool {
 	if err != nil {
 		return true
 	}
+	cache := map[string]string{}
 	for _, app := range apps {
-		if c.launcherStatus(j, app.ID).Issue != "" {
+		if c.launcherStatusCached(j, app.ID, cache).Issue != "" {
 			return true
 		}
 	}
 	return false
 }
 
-func (c *Controller) launcherStatus(j launcherJournal, id string) LauncherStatus {
+func (c *Controller) launcherStatusCached(j launcherJournal, id string, digestCache map[string]string) LauncherStatus {
 	record, ok := j.Apps[id]
 	if !ok {
 		return LauncherStatus{}
@@ -328,7 +350,7 @@ func (c *Controller) launcherStatus(j launcherJournal, id string) LauncherStatus
 	}
 	status := LauncherStatus{Enabled: true}
 	for _, f := range append(record.Files, j.Runner) {
-		if e = allowedOwnedFile(f, allowed); e != nil {
+		if e = allowedOwnedFileCached(f, allowed, digestCache); e != nil {
 			status.Issue = e.Error()
 			return status
 		}

@@ -28,6 +28,8 @@ type Bridge struct {
 	dialer   *net.Dialer
 	proof    func(string) (string, error)
 	h2       *http.Transport
+	ctx      context.Context
+	cancel   context.CancelFunc
 	slots    chan struct{}
 	mu       sync.Mutex
 	peers    map[net.Conn]bool
@@ -126,12 +128,25 @@ func StartBridge(raw string) (*Bridge, error) {
 	return (&Bridge{upstream: u}).start()
 }
 
+func (b *Bridge) parentContext() context.Context {
+	b.mu.Lock()
+	ctx := b.ctx
+	b.mu.Unlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
 func (b *Bridge) start() (*Bridge, error) {
 	l, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
 		return nil, e
 	}
+	b.mu.Lock()
+	b.ctx, b.cancel = context.WithCancel(context.Background())
 	b.listener, b.slots, b.peers = l, make(chan struct{}, 128), make(map[net.Conn]bool)
+	b.mu.Unlock()
 	b.wg.Add(1)
 	go b.accept()
 	return b, nil
@@ -155,11 +170,22 @@ func (b *Bridge) Close() {
 		return
 	}
 	b.closed = true
-	b.listener.Close()
+	cancel := b.cancel
+	listener := b.listener
+	peers := make([]net.Conn, 0, len(b.peers))
 	for c := range b.peers {
-		c.Close()
+		peers = append(peers, c)
 	}
 	b.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if listener != nil {
+		listener.Close()
+	}
+	for _, c := range peers {
+		c.Close()
+	}
 	b.wg.Wait()
 	if b.h2 != nil {
 		b.h2.CloseIdleConnections()
@@ -186,7 +212,7 @@ func (b *Bridge) accept() {
 				b.serve(c)
 			}()
 		default:
-			c.SetWriteDeadline(time.Now().Add(time.Second))
+			c.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
 			io.WriteString(c, "HTTP/1.1 503 Busy\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 			b.drop(c)
 		}
@@ -222,6 +248,9 @@ func (b *Bridge) serve(c net.Conn) {
 		writeError(c, 400)
 		return
 	}
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
 	target := req.Host
 	if req.Method != "CONNECT" {
 		if req.URL.Scheme != "http" || req.URL.Host == "" {
@@ -250,7 +279,7 @@ func (b *Bridge) serve(c net.Conn) {
 	if b.proof != nil {
 		budget = 12 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	ctx, cancel := context.WithTimeout(b.parentContext(), budget)
 	defer cancel()
 	upstream, e := b.dial(ctx, host, pn)
 	if e != nil {
@@ -268,14 +297,52 @@ func (b *Bridge) serve(c net.Conn) {
 		download = trafficWriter{c, &b.received}
 	}
 	if req.Method != "CONNECT" {
+		c.SetDeadline(time.Time{})
+		upstream.SetDeadline(time.Time{})
 		req.RequestURI = ""
-		req.Close = true
+		isUpgrade := headerContainsToken(req.Header, "Connection", "upgrade") || req.Header.Get("Upgrade") != ""
+		if !isUpgrade {
+			req.Close = true
+			if e = req.Write(upload); e != nil {
+				return
+			}
+			io.Copy(download, upstream)
+			return
+		}
 		if e = req.Write(upload); e != nil {
 			return
 		}
-		c.SetDeadline(time.Time{})
-		upstream.SetDeadline(time.Time{})
-		io.Copy(download, upstream)
+		upstreamReader := bufio.NewReader(upstream)
+		resp, err := http.ReadResponse(upstreamReader, req)
+		if err != nil {
+			return
+		}
+		if resp.StatusCode == http.StatusSwitchingProtocols {
+			if _, err = fmt.Fprintf(download, "%s %s\r\n", resp.Proto, resp.Status); err != nil {
+				return
+			}
+			if err = resp.Header.Write(download); err != nil {
+				return
+			}
+			if _, err = io.WriteString(download, "\r\n"); err != nil {
+				return
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				io.Copy(upload, requestReader)
+				closeWrite(upstream)
+			}()
+			io.Copy(download, upstreamReader)
+			closeWrite(c)
+			drain := time.Now().Add(5 * time.Second)
+			c.SetReadDeadline(drain)
+			upstream.SetWriteDeadline(drain)
+			<-done
+			return
+		}
+		defer resp.Body.Close()
+		_ = resp.Write(download)
 		return
 	}
 	if _, e = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n"); e != nil {
@@ -284,7 +351,11 @@ func (b *Bridge) serve(c net.Conn) {
 	c.SetDeadline(time.Time{})
 	upstream.SetDeadline(time.Time{})
 	done := make(chan struct{})
-	go func() { io.Copy(upload, requestReader); closeWrite(upstream); close(done) }()
+	go func() {
+		defer close(done)
+		io.Copy(upload, requestReader)
+		closeWrite(upstream)
+	}()
 	io.Copy(download, upstream)
 	closeWrite(c)
 	// Bound a peer that never finishes its upload after the response closed.
@@ -292,6 +363,17 @@ func (b *Bridge) serve(c net.Conn) {
 	c.SetReadDeadline(drain)
 	upstream.SetWriteDeadline(drain)
 	<-done
+}
+
+func headerContainsToken(h http.Header, key, token string) bool {
+	for _, value := range h.Values(key) {
+		for _, part := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
 }
 func closeWrite(c net.Conn) {
 	if v, ok := c.(interface{ CloseWrite() error }); ok {
@@ -364,7 +446,7 @@ func (b *Bridge) dialOnce(ctx context.Context, host string, port int) (net.Conn,
 	case "socks5", "socks5h", "socks5s":
 		e = socksConnect(c, u, host, port)
 	default:
-		e = httpConnect(c, u, host, port, b.proof)
+		c, e = httpConnect(c, u, host, port, b.proof)
 	}
 	if !stopCancel() {
 		return nil, ctx.Err()
@@ -381,13 +463,26 @@ type connectStatus int
 
 func (s connectStatus) Error() string { return fmt.Sprintf("CONNECT rejected (%d)", s) }
 
-func httpConnect(c net.Conn, u *url.URL, host string, port int, proof func(string) (string, error)) error {
+type prereadConn struct {
+	net.Conn
+	reader io.Reader
+}
+
+func (p *prereadConn) Read(b []byte) (int, error) { return p.reader.Read(b) }
+func (p *prereadConn) CloseWrite() error {
+	if half, ok := p.Conn.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
+	}
+	return nil
+}
+
+func httpConnect(c net.Conn, u *url.URL, host string, port int, proof func(string) (string, error)) (net.Conn, error) {
 	authority := net.JoinHostPort(host, strconv.Itoa(port))
 	auth := ""
 	if proof != nil {
 		header, err := proof(authority)
 		if err != nil {
-			return err
+			return c, err
 		}
 		auth = "Proxy-Authorization: " + header + "\r\n"
 	} else if u.User != nil {
@@ -395,31 +490,46 @@ func httpConnect(c net.Conn, u *url.URL, host string, port int, proof func(strin
 		auth = "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+p)) + "\r\n"
 	}
 	if _, e := fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n%s\r\n", authority, authority, auth); e != nil {
-		return e
+		return c, e
 	}
-	// Byte-wise bounded header read avoids swallowing initial TLS bytes.
-	buf := make([]byte, 0, 1024)
-	one := make([]byte, 1)
-	for len(buf) < 16384 {
-		if _, e := io.ReadFull(c, one); e != nil {
-			return e
+	// Bounded buffered read avoids 1-byte syscalls while preserving preread bytes.
+	br := bufio.NewReaderSize(c, 4096)
+	header := make([]byte, 0, 1024)
+	for {
+		line, e := br.ReadSlice('\n')
+		if e != nil && !errors.Is(e, bufio.ErrBufferFull) {
+			return c, e
 		}
-		buf = append(buf, one[0])
-		if bytes.HasSuffix(buf, []byte("\r\n\r\n")) {
+		header = append(header, line...)
+		if bytes.HasSuffix(header, []byte("\r\n\r\n")) {
 			break
 		}
+		if len(header) >= 16384 {
+			return c, errors.New("oversized CONNECT response")
+		}
 	}
-	if len(buf) >= 16384 {
-		return errors.New("oversized CONNECT response")
+	if len(header) > 16384 {
+		return c, errors.New("oversized CONNECT response")
 	}
-	r, e := http.ReadResponse(bufio.NewReader(strings.NewReader(string(buf))), &http.Request{Method: "CONNECT"})
+	r, e := http.ReadResponse(bufio.NewReader(bytes.NewReader(header)), &http.Request{Method: "CONNECT"})
 	if e != nil {
-		return e
+		return c, e
+	}
+	if r.Body != nil {
+		r.Body.Close()
 	}
 	if r.StatusCode < 200 || r.StatusCode >= 300 {
-		return connectStatus(r.StatusCode)
+		return c, connectStatus(r.StatusCode)
 	}
-	return nil
+	if n := br.Buffered(); n > 0 {
+		preread, err := br.Peek(n)
+		if err != nil {
+			return c, err
+		}
+		saved := append([]byte(nil), preread...)
+		return &prereadConn{Conn: c, reader: io.MultiReader(bytes.NewReader(saved), c)}, nil
+	}
+	return c, nil
 }
 func socksConnect(c net.Conn, u *url.URL, host string, port int) error {
 	methods := []byte{5, 1, 0}

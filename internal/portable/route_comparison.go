@@ -72,20 +72,33 @@ func (c *Controller) CompareRoutes(ctx context.Context, service string, ids []st
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	results := make([]RouteComparison, len(profiles))
-	var workers sync.WaitGroup
+	type resolvedRoute struct {
+		profile Profile
+		bridge  *Bridge
+		err     error
+	}
+	resolved := make([]resolvedRoute, len(profiles))
 	for i, profile := range profiles {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		bridge, err := routeForProfile(profile)
+		resolved[i] = resolvedRoute{profile: profile, bridge: bridge, err: err}
+	}
+	results := make([]RouteComparison, len(resolved))
+	var workers sync.WaitGroup
+	for i, item := range resolved {
 		workers.Add(1)
-		go func(i int, profile Profile) {
+		go func(i int, item resolvedRoute) {
 			defer workers.Done()
-			result := RouteComparison{ID: profile.ID, Name: profile.Name, Paid: profile.Paid}
-			if bridge, err := routeForProfile(profile); err == nil {
-				result.Results = probeRoute(ctx, bridge, hosts)
+			result := RouteComparison{ID: item.profile.ID, Name: item.profile.Name, Paid: item.profile.Paid}
+			if item.err == nil {
+				result.Results = probeRoute(ctx, item.bridge, hosts)
 			} else {
 				result.Error = "профиль недоступен. Проверьте настройки подключения"
 			}
 			results[i] = result
-		}(i, profile)
+		}(i, item)
 	}
 	workers.Wait()
 	return results, ctx.Err()

@@ -62,7 +62,21 @@ func unprotectSecret(id, value string) (string, error) {
 	}
 	return keychainCommand([]string{"secret-tool", "lookup", "service", "ru.dagami.native", "profile", id}, "")
 }
-func replaceFile(from, to string) error { return os.Rename(from, to) }
+func replaceFile(from, to string) error {
+	if err := os.Rename(from, to); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(to))
+	if err != nil {
+		return err
+	}
+	syncErr := dir.Sync()
+	closeErr := dir.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
 func prepareProcess(cmd *exec.Cmd) {
 	if runtime.GOOS == "linux" {
 		// GUI launches must not inherit the terminal's job-control session.

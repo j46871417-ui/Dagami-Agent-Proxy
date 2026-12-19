@@ -20,8 +20,16 @@ type blob struct {
 	Data *byte
 }
 
+const (
+	moveFileReplaceExisting = 0x1
+	moveFileWriteThrough    = 0x8
+)
+
 func protectSecret(id, secret string) (string, error) {
 	raw := []byte(secret)
+	if len(raw) == 0 {
+		return "", errors.New("пустые реквизиты")
+	}
 	in := blob{uint32(len(raw)), &raw[0]}
 	out := blob{}
 	r, _, _ := crypt32.NewProc("CryptProtectData").Call(uintptr(unsafe.Pointer(&in)), 0, 0, 0, 0, 1, uintptr(unsafe.Pointer(&out)))
@@ -54,7 +62,7 @@ func replaceFile(from, to string) error {
 	if e != nil {
 		return e
 	}
-	r, _, e := kernel32.NewProc("MoveFileExW").Call(uintptr(unsafe.Pointer(f)), uintptr(unsafe.Pointer(t)), 9)
+	r, _, e := kernel32.NewProc("MoveFileExW").Call(uintptr(unsafe.Pointer(f)), uintptr(unsafe.Pointer(t)), moveFileReplaceExisting|moveFileWriteThrough)
 	if r == 0 {
 		return e
 	}

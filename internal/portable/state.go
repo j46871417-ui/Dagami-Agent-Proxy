@@ -1,6 +1,7 @@
 package portable
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -62,9 +63,11 @@ type session struct {
 type Controller struct {
 	mu           sync.Mutex
 	dnsMu        sync.Mutex
+	wg           sync.WaitGroup
 	state        State
 	dir          string
 	sessions     map[string]*session
+	launching    map[string]bool
 	events       []Event
 	preview      bool
 	remoteLaunch func(error)
@@ -126,7 +129,15 @@ func NewController(dir string, preview bool) (*Controller, error) {
 	if e != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("каталог состояния должен быть обычной папкой")
 	}
-	file, e := os.Open(filepath.Join(dir, "state.json"))
+	statePath := filepath.Join(dir, "state.json")
+	if sfi, lerr := os.Lstat(statePath); lerr == nil {
+		if !sfi.Mode().IsRegular() {
+			return nil, errors.New("файл настроек должен быть обычным файлом")
+		}
+	} else if !os.IsNotExist(lerr) {
+		return nil, lerr
+	}
+	file, e := os.Open(statePath)
 	if e == nil {
 		defer file.Close()
 		raw, err := io.ReadAll(io.LimitReader(file, maxStateBytes+1))
@@ -232,6 +243,12 @@ func (c *Controller) Snapshot() Snapshot {
 	state.Profiles = append([]Profile(nil), state.Profiles...)
 	for i := range state.Profiles {
 		state.Profiles[i].Protected = ""
+	}
+	state.Apps = append([]App(nil), state.Apps...)
+	for i := range state.Apps {
+		if state.Apps[i].Args != nil {
+			state.Apps[i].Args = append([]string(nil), state.Apps[i].Args...)
+		}
 	}
 	sessions := []SessionInfo{}
 	for _, s := range c.sessions {
@@ -392,12 +409,23 @@ func childEnvironment(local string) []string {
 	return append(env, "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1")
 }
 func (c *Controller) Launch(id string) error {
+	return c.LaunchContext(context.Background(), id)
+}
+
+func (c *Controller) LaunchContext(ctx context.Context, id string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.recovering {
+		c.mu.Unlock()
 		return errors.New("дождитесь завершения восстановления")
 	}
 	if c.preview {
+		c.mu.Unlock()
 		return errors.New("запуск отключён в превью")
 	}
 	var app App
@@ -405,6 +433,9 @@ func (c *Controller) Launch(id string) error {
 	for _, a := range c.state.Apps {
 		if a.ID == id {
 			app = a
+			if a.Args != nil {
+				app.Args = append([]string(nil), a.Args...)
+			}
 		}
 	}
 	for _, p := range c.state.Profiles {
@@ -413,19 +444,44 @@ func (c *Controller) Launch(id string) error {
 		}
 	}
 	if app.Path == "" || profile.ID == "" {
+		c.mu.Unlock()
 		return errors.New("выберите профиль и укажите путь приложения")
 	}
 	if app.Console {
+		c.mu.Unlock()
 		return errors.New("для интерактивного CLI используйте команду dagami run в терминале")
 	}
 	for _, s := range c.sessions {
 		if s.App == id {
+			c.mu.Unlock()
 			return errors.New("приложение уже запущено через Dagami")
 		}
 	}
+	if c.launching == nil {
+		c.launching = map[string]bool{}
+	}
+	if c.launching[id] {
+		c.mu.Unlock()
+		return errors.New("приложение уже запускается")
+	}
+	c.launching[id] = true
+	c.mu.Unlock()
+
+	committed := false
+	defer func() {
+		if !committed {
+			c.mu.Lock()
+			delete(c.launching, id)
+			c.mu.Unlock()
+		}
+	}()
+
 	route, e := routeForProfile(profile)
 	if e != nil {
 		return e
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	var bridge *Bridge
 	var url string
@@ -443,6 +499,10 @@ func (c *Controller) Launch(id string) error {
 			bridge.Close()
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		closeBridge()
+		return err
+	}
 
 	cmd := exec.Command(app.Path, args...)
 	cmd.Env = env
@@ -451,6 +511,12 @@ func (c *Controller) Launch(id string) error {
 	if e = cmd.Start(); e != nil {
 		closeBridge()
 		return errors.New("не удалось запустить приложение")
+	}
+	if err := ctx.Err(); err != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		closeBridge()
+		return err
 	}
 	stop, detach, e := manageProcess(cmd)
 	if e != nil {
@@ -463,11 +529,53 @@ func (c *Controller) Launch(id string) error {
 	var detachOnce sync.Once
 	s.detach = func() error { var err error; detachOnce.Do(func() { close(s.released); err = detach() }); return err }
 
+	c.mu.Lock()
+	var commitErr error
+	if c.recovering {
+		commitErr = errors.New("дождитесь завершения восстановления")
+	} else if err := ctx.Err(); err != nil {
+		commitErr = err
+	} else {
+		for _, existing := range c.sessions {
+			if existing.App == id {
+				commitErr = errors.New("приложение уже запущено через Dagami")
+				break
+			}
+		}
+	}
+	if commitErr != nil {
+		delete(c.launching, id)
+		committed = true
+		c.mu.Unlock()
+		_ = stop()
+		cmd.Wait()
+		s.detach()
+		closeBridge()
+		return commitErr
+	}
+	if c.sessions == nil {
+		c.sessions = map[string]*session{}
+	}
 	c.sessions[s.ID] = s
+	delete(c.launching, id)
+	committed = true
 	c.eventLocked("Запущено: " + app.Name)
+	c.wg.Add(1)
+	c.mu.Unlock()
+
+	waited := make(chan struct{})
 	go func() {
 		cmd.Wait()
-		waitForDescendants(cmd, s.released)
+		close(waited)
+	}()
+	go func() {
+		defer c.wg.Done()
+		select {
+		case <-waited:
+			waitForDescendants(cmd, s.released)
+		case <-s.released:
+			return
+		}
 		s.detach()
 		closeBridge()
 		c.mu.Lock()
@@ -525,7 +633,7 @@ func (c *Controller) Stop(id string) error {
 }
 func (c *Controller) Close() {
 	c.mu.Lock()
-	sessions := []*session{}
+	sessions := make([]*session, 0, len(c.sessions))
 	for _, s := range c.sessions {
 		sessions = append(sessions, s)
 	}
@@ -538,26 +646,45 @@ func (c *Controller) Close() {
 			s.bridge.Close()
 		}
 	}
-
+	c.wg.Wait()
 }
 func (c *Controller) activeRoute() (*Bridge, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	var profile Profile
 	for _, p := range c.state.Profiles {
 		if p.ID == c.state.Active {
-			return routeForProfile(p)
+			profile = p
+			break
 		}
 	}
-	return nil, fmt.Errorf("профиль не выбран")
+	c.mu.Unlock()
+	if profile.ID == "" {
+		return nil, fmt.Errorf("профиль не выбран")
+	}
+	return routeForProfile(profile)
 }
 
 // OpenBridge uses the selected profile and binds only to loopback.
 func (c *Controller) OpenBridge() (*Bridge, error) {
+	return c.OpenBridgeContext(context.Background())
+}
+
+// OpenBridgeContext uses the selected profile and binds only to loopback.
+func (c *Controller) OpenBridgeContext(ctx context.Context) (*Bridge, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if c.preview {
 		return nil, errors.New("мост отключён в превью")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	route, err := c.activeRoute()
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return route.start()

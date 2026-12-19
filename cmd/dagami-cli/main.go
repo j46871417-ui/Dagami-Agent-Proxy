@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -128,12 +129,12 @@ func (t terminal) command(args []string) error {
 			return err
 		}
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	if command == "recover" {
 		if len(args) != 2 || args[1] != "--apply" {
 			return usage("recover --apply")
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		defer stop()
 		fmt.Fprintln(os.Stderr, "[ВОССТАНОВЛЕНИЕ] Проверяем записанные Dagami изменения…")
 		report, recoveryErr := portable.StandaloneRecovery(ctx, t.dir)
 		if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
@@ -213,8 +214,6 @@ func (t terminal) command(args []string) error {
 		fmt.Fprintln(os.Stderr, "[СТОП] Запуск завершён.")
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 	switch command {
 	case "proxy":
 		return t.proxy(c, args)
@@ -263,21 +262,23 @@ func (t terminal) command(args []string) error {
 }
 
 func (t terminal) secret(prompt string) (string, error) {
-	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
-		stty := func(args ...string) (string, error) {
-			cmd := exec.Command("stty", args...)
-			cmd.Stdin = os.Stdin
-			out, err := cmd.Output()
-			return strings.TrimSpace(string(out)), err
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+			stty := func(args ...string) (string, error) {
+				cmd := exec.Command("stty", args...)
+				cmd.Stdin = os.Stdin
+				out, err := cmd.Output()
+				return strings.TrimSpace(string(out)), err
+			}
+			old, err := stty("-g")
+			if err != nil {
+				return "", errors.New("скрытый ввод недоступен; передайте значение через stdin")
+			}
+			if _, err = stty("-echo"); err != nil {
+				return "", err
+			}
+			defer func() { stty(old); fmt.Fprintln(os.Stderr) }()
 		}
-		old, err := stty("-g")
-		if err != nil {
-			return "", errors.New("скрытый ввод недоступен; передайте значение через stdin")
-		}
-		if _, err = stty("-echo"); err != nil {
-			return "", err
-		}
-		defer func() { stty(old); fmt.Fprintln(os.Stderr) }()
 	}
 	fmt.Fprint(os.Stderr, prompt)
 	value, err := t.line()

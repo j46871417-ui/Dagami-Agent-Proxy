@@ -52,7 +52,7 @@ func OpenReplica(snapshotFile, trafficFile, endpoint string, dial func(context.C
 		return nil, err
 	}
 	g := &Gateway{registry: &registry{devices: map[string]binding{}, tunnels: map[string]map[io.Closer]io.Closer{}},
-		traffic: meter, audience: u.Host, endpoint: u.String(), slots: make(chan struct{}, 1024)}
+		traffic: meter, audience: u.Host, endpoint: u.String(), slots: make(chan struct{}, 1024), controlSlots: make(chan struct{}, 128)}
 	g.replica = &replicaPolicy{file: snapshotFile, dial: dial}
 	if err = g.ReloadReplica(); err != nil {
 		return nil, err

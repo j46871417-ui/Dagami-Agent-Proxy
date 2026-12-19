@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -17,6 +18,7 @@ type trafficSnapshot struct {
 
 type trafficMeter struct {
 	file     string
+	mu       sync.Mutex
 	saved    trafficSnapshot
 	upload   atomic.Uint64
 	download atomic.Uint64
@@ -41,12 +43,17 @@ func openTraffic(file string) (*trafficMeter, error) {
 }
 
 func (m *trafficMeter) snapshot() trafficSnapshot {
-	return trafficSnapshot{m.saved.Since, m.upload.Load(), m.download.Load()}
+	m.mu.Lock()
+	since := m.saved.Since
+	m.mu.Unlock()
+	return trafficSnapshot{since, m.upload.Load(), m.download.Load()}
 }
 
 // Checkpoints run from the gateway's main loop and once more after tunnels drain.
 func (m *trafficMeter) flush() error {
-	value := m.snapshot()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	value := trafficSnapshot{m.saved.Since, m.upload.Load(), m.download.Load()}
 	if value.UploadBytes == m.saved.UploadBytes && value.DownloadBytes == m.saved.DownloadBytes {
 		return nil
 	}

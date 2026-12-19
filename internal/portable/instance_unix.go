@@ -22,6 +22,9 @@ type Instance struct {
 	listener net.Listener
 	lock     *os.File
 	path     string
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
 	once     sync.Once
 }
 type instanceRequest struct {
@@ -120,7 +123,10 @@ func (instance *Instance) listen(c *Controller) (*Instance, error) {
 		instance.Close()
 		return nil, e
 	}
+	instance.ctx, instance.cancel = context.WithCancel(context.Background())
+	instance.wg.Add(1)
 	go func() {
+		defer instance.wg.Done()
 		slots := make(chan struct{}, 8)
 		for {
 			conn, e := listener.Accept()
@@ -129,7 +135,12 @@ func (instance *Instance) listen(c *Controller) (*Instance, error) {
 			}
 			select {
 			case slots <- struct{}{}:
-				go func() { defer func() { <-slots }(); serveInstance(conn, c) }()
+				instance.wg.Add(1)
+				go func() {
+					defer instance.wg.Done()
+					defer func() { <-slots }()
+					serveInstance(instance.ctx, conn, c)
+				}()
 			default:
 				conn.Close()
 			}
@@ -137,8 +148,10 @@ func (instance *Instance) listen(c *Controller) (*Instance, error) {
 	}()
 	return instance, nil
 }
-func serveInstance(conn net.Conn, c *Controller) {
+func serveInstance(ctx context.Context, conn net.Conn, c *Controller) {
 	defer conn.Close()
+	stopCancel := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopCancel()
 	conn.SetDeadline(time.Now().Add(130 * time.Second))
 	decoder := json.NewDecoder(io.LimitReader(conn, 4096))
 	decoder.DisallowUnknownFields()
@@ -147,14 +160,14 @@ func serveInstance(conn net.Conn, c *Controller) {
 	reply := instanceReply{}
 	if e = decoder.Decode(&req); e == nil {
 		if req.Action == "recover" && req.App == "" {
-			report := c.Recover(context.Background())
+			report := c.Recover(ctx)
 			reply.Report = &report
 			if !report.Success() {
 				e = errors.New("восстановление выполнено частично; журналы сохранены")
 			}
 			c.notifyRemoteLaunch(e)
 		} else if req.Action == "launch" && safeAppID.MatchString(req.App) {
-			e = c.Launch(req.App)
+			e = c.LaunchContext(ctx, req.App)
 			c.notifyRemoteLaunch(e)
 		} else {
 			e = errors.New("неизвестная локальная команда")
@@ -195,10 +208,14 @@ func (i *Instance) Close() {
 		return
 	}
 	i.once.Do(func() {
+		if i.cancel != nil {
+			i.cancel()
+		}
 		if i.listener != nil {
 			i.listener.Close()
 			_ = os.Remove(i.path)
 		}
+		i.wg.Wait()
 		if i.lock != nil {
 			syscall.Flock(int(i.lock.Fd()), syscall.LOCK_UN)
 			i.lock.Close()

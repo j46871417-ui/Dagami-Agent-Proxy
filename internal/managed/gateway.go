@@ -12,9 +12,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
+
+const tunnelIdleTimeout = 2 * time.Hour
 
 type Gateway struct {
 	replica      *replicaPolicy
@@ -26,6 +29,7 @@ type Gateway struct {
 	replay       replayGuard
 	redeemReplay replayGuard
 	slots        chan struct{}
+	controlSlots chan struct{}
 }
 
 func OpenGateway(stateFile, endpoint, upstream, bridgeKey string) (*Gateway, error) {
@@ -47,7 +51,7 @@ func OpenGateway(stateFile, endpoint, upstream, bridgeKey string) (*Gateway, err
 	if err != nil {
 		return nil, err
 	}
-	g := &Gateway{registry: r, traffic: traffic, audience: u.Host, endpoint: u.String(), slots: make(chan struct{}, 1024)}
+	g := &Gateway{registry: r, traffic: traffic, audience: u.Host, endpoint: u.String(), slots: make(chan struct{}, 1024), controlSlots: make(chan struct{}, 128)}
 	g.dial = func(ctx context.Context, login, target string) (net.Conn, int) {
 		return dialLegacy(ctx, upstream, "Dagami-Local "+bridgeKey+"."+login, target)
 	}
@@ -60,12 +64,18 @@ func (g *Gateway) Public(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUpgradeRequired)
 		return
 	}
-	select {
-	case g.slots <- struct{}{}:
-		defer func() { <-g.slots }()
-	default:
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
+	pool := g.controlSlots
+	if r.Method == http.MethodConnect {
+		pool = g.slots
+	}
+	if pool != nil {
+		select {
+		case pool <- struct{}{}:
+			defer func() { <-pool }()
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 	}
 	target, header := r.URL.Path, "Authorization"
 	if r.Method == http.MethodConnect {
@@ -286,18 +296,25 @@ func (g *Gateway) tunnel(w http.ResponseWriter, r *http.Request, device string, 
 		return
 	}
 	defer g.registry.untrack(device, client)
-	deadline := time.Now().Add(2 * time.Hour)
-	client.SetDeadline(deadline)
-	upstream.SetDeadline(deadline)
+	clientIdle := newIdleDeadline(tunnelIdleTimeout, client.SetDeadline)
+	upstreamIdle := newIdleDeadline(tunnelIdleTimeout, upstream.SetDeadline)
+	defer clientIdle.stop()
+	defer upstreamIdle.stop()
+	touch := func() {
+		clientIdle.touch()
+		upstreamIdle.touch()
+	}
 	if _, err = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || rw.Flush() != nil {
 		return
 	}
 	finished := make(chan struct{})
 	go func() {
-		relay(upstream, rw.Reader, client, &g.traffic.upload)
-		close(finished)
+		defer close(finished)
+		relay(upstream, &activityReader{rw.Reader, touch}, client, &g.traffic.upload)
 	}()
-	relay(client, upstream, upstream, &g.traffic.download)
+	relay(client, &activityReader{upstream, touch}, upstream, &g.traffic.download)
+	clientIdle.stop()
+	upstreamIdle.stop()
 	drain := time.Now().Add(5 * time.Second)
 	client.SetReadDeadline(drain)
 	upstream.SetWriteDeadline(drain)
@@ -326,11 +343,13 @@ func (w flushWriter) Write(data []byte) (int, error) {
 
 func (g *Gateway) tunnelHTTP2(w http.ResponseWriter, r *http.Request, device string, b binding, target string) {
 	control := http.NewResponseController(w)
-	deadline := time.Now().Add(2 * time.Hour)
-	if control.SetReadDeadline(deadline) != nil || control.SetWriteDeadline(time.Time{}) != nil {
+	clientIdle := newIdleDeadline(tunnelIdleTimeout, control.SetReadDeadline)
+	if clientIdle.err != nil || control.SetWriteDeadline(time.Time{}) != nil {
+		clientIdle.stop()
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
+	defer clientIdle.stop()
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	upstream, status := g.dial(ctx, b.Login, target)
 	cancel()
@@ -346,7 +365,12 @@ func (g *Gateway) tunnelHTTP2(w http.ResponseWriter, r *http.Request, device str
 		return
 	}
 	defer g.registry.untrack(device, r.Body)
-	upstream.SetDeadline(deadline)
+	upstreamIdle := newIdleDeadline(tunnelIdleTimeout, upstream.SetDeadline)
+	defer upstreamIdle.stop()
+	touch := func() {
+		clientIdle.touch()
+		upstreamIdle.touch()
+	}
 	if control.SetWriteDeadline(time.Now().Add(15*time.Second)) != nil {
 		return
 	}
@@ -357,12 +381,71 @@ func (g *Gateway) tunnelHTTP2(w http.ResponseWriter, r *http.Request, device str
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		relay(upstream, r.Body, upstream, &g.traffic.upload)
+		relay(upstream, &activityReader{r.Body, touch}, upstream, &g.traffic.upload)
 	}()
-	io.Copy(meteredWriter{flushWriter{w, control}, &g.traffic.download}, upstream)
+	io.Copy(meteredWriter{flushWriter{w, control}, &g.traffic.download}, &activityReader{upstream, touch})
+	clientIdle.stop()
+	upstreamIdle.stop()
 	upstream.Close()
 	r.Body.Close()
 	<-finished
+}
+
+type idleDeadline struct {
+	timeout  time.Duration
+	interval time.Duration
+	last     atomic.Int64
+	mu       sync.Mutex
+	stopped  bool
+	set      func(time.Time) error
+	err      error
+}
+
+func newIdleDeadline(timeout time.Duration, set func(time.Time) error) *idleDeadline {
+	interval := timeout / 4
+	if interval > time.Minute {
+		interval = time.Minute
+	}
+	d := &idleDeadline{timeout: timeout, interval: interval, set: set}
+	now := time.Now()
+	d.last.Store(now.UnixNano())
+	d.err = set(now.Add(timeout))
+	return d
+}
+
+func (d *idleDeadline) touch() {
+	now := time.Now().UnixNano()
+	last := d.last.Load()
+	if now-last < int64(d.interval) {
+		return
+	}
+	if !d.last.CompareAndSwap(last, now) {
+		return
+	}
+	d.mu.Lock()
+	if !d.stopped {
+		_ = d.set(time.Unix(0, now).Add(d.timeout))
+	}
+	d.mu.Unlock()
+}
+
+func (d *idleDeadline) stop() {
+	d.mu.Lock()
+	d.stopped = true
+	d.mu.Unlock()
+}
+
+type activityReader struct {
+	io.Reader
+	touch func()
+}
+
+func (r *activityReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.touch()
+	}
+	return n, err
 }
 
 func (g *Gateway) FlushTraffic() error {
@@ -392,13 +475,20 @@ type bufferedConn struct {
 }
 
 func (c *bufferedConn) Read(data []byte) (int, error) { return c.reader.Read(data) }
-func (c *bufferedConn) CloseWrite() error             { return c.Conn.(*net.TCPConn).CloseWrite() }
+func (c *bufferedConn) CloseWrite() error {
+	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
+	}
+	return nil
+}
 
 func dialLegacy(ctx context.Context, address, auth, target string) (net.Conn, int) {
 	conn, err := (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, http.StatusBadGateway
 	}
+	stopCancel := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopCancel()
 	if deadline, ok := ctx.Deadline(); ok {
 		conn.SetDeadline(deadline)
 	}
@@ -414,7 +504,17 @@ func dialLegacy(ctx context.Context, address, auth, target string) (net.Conn, in
 	limited := &io.LimitedReader{R: conn, N: 16 << 10}
 	reader := bufio.NewReader(limited)
 	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+	if !stopCancel() {
+		if response != nil && response.Body != nil {
+			response.Body.Close()
+		}
+		conn.Close()
+		return nil, http.StatusBadGateway
+	}
 	if err != nil || response.StatusCode != http.StatusOK {
+		if response != nil && response.Body != nil {
+			response.Body.Close()
+		}
 		conn.Close()
 		if err == nil && (response.StatusCode == 403 || response.StatusCode == 407 || response.StatusCode == 503) {
 			return nil, response.StatusCode
@@ -425,6 +525,9 @@ func dialLegacy(ctx context.Context, address, auth, target string) (net.Conn, in
 	if reader.Buffered() > 0 {
 		data, _ := reader.Peek(reader.Buffered())
 		buffered = append(buffered, data...)
+	}
+	if response.Body != nil {
+		response.Body.Close()
 	}
 	return &bufferedConn{conn, io.MultiReader(bytes.NewReader(buffered), conn)}, http.StatusOK
 }

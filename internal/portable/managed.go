@@ -29,25 +29,39 @@ func (c *Controller) ManagedEndpoint() string {
 }
 
 func (c *Controller) pairingFor(endpoint *url.URL, start bool) (pairing, error) {
+	target := endpoint.String()
+	c.mu.Lock()
+	if c.preview {
+		c.mu.Unlock()
+		return pairing{}, errors.New("привязка отключена в превью")
+	}
+	if p := c.state.Pairing; p.ID != "" && p.Endpoint == target {
+		c.mu.Unlock()
+		return p, nil
+	}
+	if !start {
+		c.mu.Unlock()
+		return pairing{}, errors.New("сначала начните привязку")
+	}
+	c.mu.Unlock()
+
+	key, err := managed.NewKey()
+	if err != nil {
+		return pairing{}, err
+	}
+	p := pairing{ID: ID(), Endpoint: target}
+	p.Protected, err = protectSecret(p.ID, key)
+	if err != nil {
+		return pairing{}, err
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.preview {
 		return pairing{}, errors.New("привязка отключена в превью")
 	}
-	if p := c.state.Pairing; p.ID != "" && p.Endpoint == endpoint.String() {
-		return p, nil
-	}
-	if !start {
-		return pairing{}, errors.New("сначала начните привязку")
-	}
-	key, err := managed.NewKey()
-	if err != nil {
-		return pairing{}, err
-	}
-	p := pairing{ID: ID(), Endpoint: endpoint.String()}
-	p.Protected, err = protectSecret(p.ID, key)
-	if err != nil {
-		return pairing{}, err
+	if existing := c.state.Pairing; existing.ID != "" && existing.Endpoint == target {
+		return existing, nil
 	}
 	old := c.state.Pairing
 	c.state.Pairing = p
@@ -159,22 +173,24 @@ func routeForProfile(p Profile) (*Bridge, error) {
 // under the new profile ID. Provider URLs never become local profiles.
 func (c *Controller) SelectPaidManaged() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.preview {
+		c.mu.Unlock()
 		return errors.New("приватный пул доступен в обычном режиме")
 	}
-	var source *Profile
-	for i := range c.state.Profiles {
-		p := &c.state.Profiles[i]
+	var source Profile
+	found := false
+	for _, p := range c.state.Profiles {
 		if p.Managed && !p.Paid && p.Proxy != "" && p.Protected != "" {
 			source = p
+			found = true
 			break
 		}
 	}
-	if source == nil {
+	c.mu.Unlock()
+	if !found {
 		return errors.New("сначала добавьте ключ прокси Dagami из /key")
 	}
-	raw, err := profileValue(*source)
+	raw, err := profileValue(source)
 	if err != nil {
 		return err
 	}
@@ -183,8 +199,23 @@ func (c *Controller) SelectPaidManaged() error {
 	if _, err = managed.ParseKey(raw); err != nil {
 		return err
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.preview {
+		return errors.New("приватный пул доступен в обычном режиме")
+	}
+	stillPresent := false
+	for _, p := range c.state.Profiles {
+		if p.ID == source.ID && p.Proxy == source.Proxy && p.Protected == source.Protected {
+			stillPresent = true
+			break
+		}
+	}
+	if !stillPresent {
+		return errors.New("исходный профиль Dagami изменился; повторите выбор")
+	}
 	old := c.state
-	profiles := []Profile{}
+	profiles := make([]Profile, 0, len(c.state.Profiles)+1)
 	for _, p := range c.state.Profiles {
 		if p.ID != identifier {
 			profiles = append(profiles, p)
