@@ -35,14 +35,14 @@
     <DefineConstants>$(DefineConstants);DAGAMI_CLI</DefineConstants>
   </PropertyGroup>
 
-  <!-- Reuse existing src/*.cs without modifying them -->
+  <!-- Reuse existing src/**/*.cs (including decomposed Core/Configuration/Proxy/Dns/Diagnostics/Ui folders) -->
   <ItemGroup Condition="'$(BuildCli)' != 'true'">
-    <Compile Include="../../src/*.cs" />
+    <Compile Include="../../src/**/*.cs" Exclude="../../src/**/obj/**/*.cs;../../src/**/bin/**/*.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(BuildCli)' == 'true'">
-    <Compile Include="../../src/*.cs"
-             Exclude="../../src/NativeUi.cs;../../src/FluentUi.cs;../../src/SimpleUi.cs;../../src/AntigravityUi.cs;../../src/AntigravityModelFeedback.cs;../../src/UpdateUi.cs;../../src/WinDivertPacketTest.cs" />
+    <Compile Include="../../src/**/*.cs"
+             Exclude="../../src/**/obj/**/*.cs;../../src/**/bin/**/*.cs;../../src/Ui/MainForm.Core.cs;../../src/Ui/ModernizationDialogs.cs;../../src/NativeUi.cs;../../src/FluentUi.cs;../../src/SimpleUi.cs;../../src/AntigravityUi.cs;../../src/AntigravityModelFeedback.cs;../../src/UpdateUi.cs;../../src/WinDivertPacketTest.cs" />
   </ItemGroup>
 
   <!-- Embedded resources matching cmd/dagami-build/main.go logical names -->

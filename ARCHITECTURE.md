@@ -1,32 +1,32 @@
 # Архитектура — Dagami Agent Proxy
 
-## Текущее состояние (`release/0.8.6`)
+## Текущее состояние (`refactor/modernization` поверх `release/0.8.6`)
 
-- **Windows GUI/CLI (`src/`, 55 `.cs`-файлов, ~23,7k строк):** компилируется через .NET Framework 4.x `csc.exe` (`cmd/dagami-build/main.go`). Точка входа GUI — `DevProxyApp.Program`, CLI — `DevProxyApp.ConsoleProgram` (`/define:DAGAMI_CLI`).
+- **Windows GUI/CLI (`src/`, 67 `.cs`-файлов):** компилируется через .NET Framework 4.x `csc.exe` (`cmd/dagami-build/main.go`). Точка входа GUI — `DevProxyApp.Program`, CLI — `DevProxyApp.ConsoleProgram` (`/define:DAGAMI_CLI`).
   - Встроенные ресурсы: `src/SystemDns.ps1`, `assets/dagami-proxy-domains.txt`, иконки, `browser-extension/*`.
-  - Монолит `src/DevProxyApp.cs` (5 290 строк) объединяет `Program`, `JobObjectManager`, `Logger`, `LocalProxyBridge`, `ConfigManager`, `ProxyEngine`, `DnsManager` и часть `MainForm`.
+  - Бывший монолит `src/DevProxyApp.cs` декомпозирован на модули в подкаталогах `Core/`, `Configuration/`, `Proxy/`, `Dns/`, `Diagnostics/` и `Ui/` (см. схему ниже). В корне `src/` остаются 54 файла для поэтапного переноса.
 - **Кроссплатформенный Go-клиент (`cmd/dagami`, `cmd/dagami-cli`, `internal/portable`, `internal/desktop`, `internal/managed`):** Go 1.23, `CGO_ENABLED=0`, нативные окна (AppKit/GTK/Win32 через `purego`).
 - **Мобильный клиент (`mobile/`, `android/`):** Go mobile bindings (`mobile/mobile.go`) + Android Java (`MainActivity`, `KeystoreSigner`).
 - **Расширение браузера (`browser-extension/`):** MV3 Service Worker, `route.js`, `popup.js`; `config.js` генерируется Windows-клиентом (`SelectiveProxyRules.cs`).
 - **Серверные компоненты:**
-  - `bug_reports/service/` — HTTP + SQLite + Pillow.
+  - `bug_reports/service/` — модульная архитектура (`server.py` фасад, `sanitize.py`, `auth.py`, `ratelimit.py`, `images.py`, `storage.py`, `http_api.py`), HTTP + SQLite + Pillow.
   - `deployment/managed/` — адаптеры бота и контроллера.
   - `deployment/reserve/` — управление резервным пулом и маршрутами (`pool_admin.py`).
   - `deployment/dns-catalogue/` — обновление каталога DoH/DoT.
 
-## Целевая структура Windows-клиента (`src/`)
+## Текущая структура декомпозированных модулей Windows-клиента (`src/`)
 
 ```text
 src/
   Core/            Program.cs, JobObjectManager.cs, Logger.cs
-  Configuration/   AppModels.cs, ConfigManager.cs
-  Proxy/           LocalProxyBridge*.cs, ProxyEngine.cs, JsonSettingsHelper.cs
+  Configuration/   AppModels.cs, ConfigManager.cs, ProfileTransfer.cs
+  Proxy/           LocalProxyBridge.cs, ProxyEngine.cs
   Dns/             DnsManager.cs
-  Diagnostics/     DiagnosticRunner.cs
-  Ui/              MainForm.cs, MainForm.Bridge.cs, MainForm.Launch.cs
+  Diagnostics/     DiagnosticRunner.cs, LocalMonitoringSummary.cs
+  Ui/              MainForm.Core.cs, ModernizationDialogs.cs
 ```
 
-Оставшиеся модули сохраняют существующие пути на первом шаге рефакторинга для минимизации рисков и диффа, с постепенным переносом в подпапки.
+Оставшиеся 54 файла сохраняют пути в корне `src/` для минимизации рисков и диффа, с последующим постепенным переносом в подпапки (`Networking/`, `Applications/`, `Recovery/`, `Updates/`, `Security/`, `Platform/`, `Cli/`).
 
 ## Целевое ядро Go (`internal/core/` — экспериментальный слой)
 
