@@ -194,7 +194,7 @@ namespace DevProxyApp
                     process.WaitForExit(); Task.WaitAll(stdout, stderr);
                     string report=Path.Combine(StoreRoot,"jobs",request.JobId+".json");
                     try{if(File.Exists(report)){var result=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(ReadStoredText(report));if(result.ContainsKey("StopEncryptedStub")&&Convert.ToBoolean(result["StopEncryptedStub"]))DnsServiceHost.StopOwned();}}
-                    catch(Exception error){Logger.Log("[Encrypted DNS service stop] "+error.GetType().Name);try{var result=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(ReadStoredText(report));result["Message"]=Convert.ToString(result["Message"])+"\r\nService stop failed: "+error.GetType().Name;WriteJobReportAtomic(report,new JavaScriptSerializer().Serialize(result));}catch{}}
+                    catch(Exception error){Logger.Log("[Encrypted DNS service stop] "+error.GetType().Name);try{var result=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(ReadStoredText(report));result["Message"]=Convert.ToString(result["Message"])+"\r\nService stop failed: "+error.GetType().Name;WriteJobReportAtomic(report,new JavaScriptSerializer().Serialize(result));}catch(Exception reportErr){Logger.Trace("[Encrypted DNS report update] "+reportErr.GetType().Name);}}
                     if (process.ExitCode != 0) Logger.Log("[System DNS] Helper failed; exit=" + process.ExitCode + ". See DNS operation result.");
                     return process.ExitCode;
                 }

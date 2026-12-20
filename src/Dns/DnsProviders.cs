@@ -619,13 +619,13 @@ namespace DevProxyApp {
         var kept=new List<DnsEndpoint>();for(int i=0;i<provList.Length;i++)if(ok[i])kept.Add(provList[i]);else Logger.Log("[DNS catalogue] provider="+provider+" rejected="+provList[i].Address+" (fallback seed verification)");
         if(kept.Count>0&&kept.Count<provList.Length)lock(Sync){var combined=new List<DnsEndpoint>();foreach(string id in ProviderIds)if(id==provider)combined.AddRange(kept);else combined.AddRange(endpoints.FindAll(x=>x.Provider==id));endpoints=combined;}
        }
-      }catch{}
+      }catch(Exception fallbackErr){Logger.Trace("[DNS catalogue] fallback verification error: "+fallbackErr.GetType().Name);}
      }
     }
     if(download==null&&verify==null){
      RefreshNamedEndpoints(LookupNamedAddresses,VerifyEndpoint);
      EnsureSharedCatalogue();
-     try{ProbeAllBuiltIn();}catch{}
+     try{ProbeAllBuiltIn();}catch(Exception probeErr){Logger.Trace("[DNS catalogue] probe error: "+probeErr.GetType().Name);}
     }else{
      lock(Sync){lastCheckedUtc=DateTime.UtcNow;lastError=errors.Count==0?null:string.Join(", ",errors.ToArray());}
     }
@@ -684,7 +684,7 @@ namespace DevProxyApp {
     named.AddRange(accepted);
    }
    lock(Sync){endpoints=values;namedEndpoints=named;}
-  }catch{}}
+  }catch(Exception loadErr){Logger.Log("[DNS catalogue cache load] "+loadErr.GetType().Name);}}
   static void Save(){if(cachePath==null)return;string temporary=null;try{
    Directory.CreateDirectory(Path.GetDirectoryName(cachePath));var data=new Dictionary<string,object>{{"Version",1}};foreach(string provider in ProviderIds){var values=new List<string>();foreach(var endpoint in Snapshot())if(endpoint.Provider==provider)values.Add(endpoint.Address);data[provider]=values.ToArray();}
    data["magicdns-authority"]=MagicDnsAuthority;

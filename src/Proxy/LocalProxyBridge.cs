@@ -1137,7 +1137,7 @@ namespace DevProxyApp
 
                 }
 
-                catch { }
+                catch (Exception writeErr) { Logger.Trace("[Bridge 502 write] " + writeErr.GetType().Name); }
 
                 try { client.Close(); } catch { }
 
