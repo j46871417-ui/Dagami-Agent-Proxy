@@ -53,4 +53,16 @@ func TestRunCoreRulesCommand(t *testing.T) {
 	if err := term.runCoreCommand(c, []string{"status"}); err != nil {
 		t.Fatalf("core status failed: %v", err)
 	}
+	qrURI, err := core.BuildQrTransferURI(core.PublicProfile{
+		Name: "AndroidTest", Scheme: "socks5", Host: "proxy.example.invalid", Port: 1080, ColorTag: "blue", Favorite: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildQrTransferURI failed: %v", err)
+	}
+	if err := term.runCoreCommand(c, []string{"qr", qrURI}); err != nil {
+		t.Fatalf("core qr failed: %v", err)
+	}
+	if err := term.runCoreCommand(c, []string{"qr", "dagami://profile/v1?data=!!!"}); err == nil {
+		t.Fatal("expected core qr to reject invalid URI")
+	}
 }

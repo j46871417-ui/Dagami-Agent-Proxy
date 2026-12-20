@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
@@ -84,5 +85,20 @@ func (t terminal) runCoreCommand(c *portable.Controller, args []string) error {
 			cat.SchemaVersion, len(cat.Services), len(pac), len(dpi), len(cat.Apps), len(cat.Browsers), experimentalCoreEnabled())
 		return nil
 	}
-	return usage("core status | core rules [PATH]")
+	if args[0] == "qr" {
+		if len(args) != 2 {
+			return usage("core qr DAGAMI_PROFILE_URI")
+		}
+		profile, err := core.ParseQrTransferURI(args[1])
+		if err != nil {
+			return err
+		}
+		raw, err := json.MarshalIndent(profile, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(raw))
+		return nil
+	}
+	return usage("core status | core rules [PATH] | core qr URI")
 }
