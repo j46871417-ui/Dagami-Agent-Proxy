@@ -12,8 +12,8 @@
 | 3 | Python-сервисы и SQLite (`bug_reports/service/`, `pool_admin.py`, `refresh.py`) | DONE | `server.py` разбит на `sanitize.py`, `auth.py`, `ratelimit.py`, `images.py`, `storage.py`, `http_api.py`; 18 OK / 1 skipped (`test_server.py` с Pillow пройден) + бенчмарк SQLite 100/1000/5000 |
 | 4 | Расширение браузера и тесты | DONE | Коммит `7f05860`; `node --check` + 11/11 групп `browser_extension.mjs` PASS |
 | 5 | Go-клиент и `internal/managed` (P0/P1, конкурентность) | DONE | Коммит `14ad7f0`; `go vet`, `go test ./...`, `routing_only` PASS |
-| 6 | DNS и восстановление (`SystemDns.ps1`, `SystemDnsManager.cs`, `dns*.go`, `recovery.go`) | DONE | Коммит `2fb7a1e`; `SystemDnsChecks.ps1` обновлён на `93` домена (193/193 PASS через `&`) |
-| 7 | Рефакторинг Windows C# (`DevProxyApp.cs` декомпозиция, `async void`, `catch`, `IDisposable`) | DONE | Модули в `Core/`, `Configuration/`, `Proxy/`, `Dns/`, `Diagnostics/`, `Ui/`, `Updates/`, `Recovery/`, `Security/`; в корне `src/` осталось 48 файлов |
+| 6 | DNS и восстановление (`SystemDns.ps1`, `SystemDnsManager.cs`, `dns*.go`, `recovery.go`) | DONE | Коммит `2fb7a1e`; `SystemDnsChecks.ps1` обновлён на `93` домена и защищён от автозагрузки `DnsClient` (193/193 PASS через `-File`) |
+| 7 | Рефакторинг Windows C# (полная структура `src/` на 13 подпапок) | DONE | Все 67 `.cs`-файлов разнесены по `Applications/`, `Cli/`, `Configuration/`, `Core/`, `Diagnostics/`, `Dns/`, `Networking/`, `Platform/`, `Proxy/`, `Recovery/`, `Security/`, `Ui/`, `Updates/`; в корне `src/` **0** `.cs`-файлов |
 | 8 | Единый декларативный реестр правил (`rules/catalog.json`) | DONE | `internal/rules` PASS (паритет 228/228 с PAC, бенчмарки, проверка подписи Ed25519/SHA-256 и откат в `signed.go`) |
 | 9 | Центр диагностики, мониторинг, DNS-превью и профили | DONE | Подключены `ModernizationDialogs.cs`; исправлены дельты/латентность/график/персистентность мониторинга, выбор сервиса и добровольный переход в поддержку в диагностике, CRUD/цвет/избранное/QR-ссылка в профилях, строгий белый список схем в `ProfileTransfer.cs`; `ModernizationChecks` 40/40 PASS |
 | 10 | Android и `mobile/mobile.go` | DONE | Коммит `3775103`; `mobile` PASS (сборка APK/AAR не проверялась — нет Android SDK) |
@@ -38,8 +38,8 @@
 
 - `bug_reports/service/test_server.py`: `test_native_client_end_to_end` skipped (не передан путь к нативному exe-интеграции).
 - `go test -race ./...`: НЕ запускался локально (нет `gcc`); включён в `.github/workflows/ci.yml` для Linux/macOS.
-- `tests/native/SystemDnsChecks.ps1`: 193/193 PASS при вызове через `&`, но прямой вызов через `-File` в непривилегированной сессии PowerShell 5.1 упирается в `Get-DnsClientNrptRule`.
+- `tests/native/SystemDnsChecks.ps1`: 193/193 PASS при прямом запуске через `-File` (добавлены моки `Get-DnsClient`, `Get-DnsClientGlobalSetting`, `Get-DnsClientDohServerAddress`).
 - `android/`: сборка Gradle и `libs/dagami-mobile.aar` НЕ выполнялись (нет Android SDK/Gradle/`gomobile`).
 - `experimental/Dagami.Net10/`: сборка и бенчмарки .NET 10 LTS НЕ выполнялись (установлен только .NET 8 runtime, SDK отсутствует).
 - `rules/catalog.json` и `internal/core/`: Ed25519-подпись/откат (`internal/rules/signed.go`) и opt-in режим `dagami-cli core status|rules` (`DAGAMI_EXPERIMENTAL_CORE=1`) готовы; перевод основных маршрутов клиентов остаётся отдельным этапом.
-- Оставшийся техдолг C# (`TECHNICAL_DEBT.md`): 48 файлов в корне `src/`, 14 `async void`, 133 однострочных пустых `catch`, 158 строк >300 символов, двухуровневый UI (Простой / Расширенный режимы).
+- Оставшийся техдолг C# (`TECHNICAL_DEBT.md`): 14 `async void` (UI-обработчики с `try/catch`), 133 однострочных пустых `catch`, 158 строк >300 символов, двухуровневый UI (Простой / Расширенный режимы).

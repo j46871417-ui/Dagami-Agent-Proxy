@@ -37,6 +37,6 @@
 | Python `managed` | `unittest discover -s deployment/managed` | Да (фикстуры в репо + MinGit) | PASS (2/2) |
 | Python `bug_reports` | `unittest discover -s bug_reports/service` (`DAGAMI_RUN_SQLITE_BENCH=1`) | Да (Python 3.14.7 + Pillow) | PASS (18 OK, 1 skipped) |
 | JS `browser-extension` | `node tests/browser_extension.mjs` | Да (Node v24.21.0) | PASS (11/11 групп) |
-| PowerShell DNS checks | `tests/native/SystemDnsChecks.ps1` | Да (PowerShell 5.1) | PASS (193/193 через `&`; `-File` требует доработки мока) |
+| PowerShell DNS checks | `tests/native/SystemDnsChecks.ps1 -File` | Да (PowerShell 5.1) | PASS (193/193; добавлены моки `Get-DnsClient*`, автозагрузка `DnsClient` исключена) |
 | Android Gradle / AAR | `android/` | Нет Android SDK / `gomobile` | Не проверено локально |
 | .NET 10 LTS SDK build | `experimental/Dagami.Net10/` | Нет .NET 10 SDK (только .NET 8 runtime) | Не проверено локально |

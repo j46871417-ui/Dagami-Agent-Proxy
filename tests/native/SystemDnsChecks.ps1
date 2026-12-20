@@ -94,6 +94,9 @@ function Remove-DnsClientNrptRule { [CmdletBinding()]param([string]$Name,[switch
     $script:Mutations++;$script:Rules=@($script:Rules | Where-Object Name -ne $Name)
 }
 function Clear-DnsClientCache { [CmdletBinding()]param() $script:Flushed++ }
+function Get-DnsClient { [CmdletBinding()]param([int]$InterfaceIndex) $null }
+function Get-DnsClientGlobalSetting { [CmdletBinding()]param() $null }
+function Get-DnsClientDohServerAddress { [CmdletBinding()]param() @() }
 function Backup-ResetNrptStores {param($Directory)
     if($script:FailResetBackup){throw 'injected reset backup failure'}
     $script:SavedResetRules=@($script:Rules)

@@ -4,7 +4,7 @@
 
 - **Windows GUI/CLI (`src/`, 67 `.cs`-файлов):** компилируется через .NET Framework 4.x `csc.exe` (`cmd/dagami-build/main.go`). Точка входа GUI — `DevProxyApp.Program`, CLI — `DevProxyApp.ConsoleProgram` (`/define:DAGAMI_CLI`).
   - Встроенные ресурсы: `src/SystemDns.ps1`, `assets/dagami-proxy-domains.txt`, иконки, `browser-extension/*`.
-  - Бывший монолит `src/DevProxyApp.cs` декомпозирован на модули в подкаталогах `Core/`, `Configuration/`, `Proxy/`, `Dns/`, `Diagnostics/`, `Ui/`, `Updates/`, `Recovery/` и `Security/` (см. схему ниже). В корне `src/` остаются 48 файлов для поэтапного переноса.
+  - Бывший монолит `src/DevProxyApp.cs` и все остальные C#-файлы разнесены по **13 целевым подкаталогам** (в корне `src/` осталось **0** `.cs`-файлов, только `app.manifest`, `SystemDns.ps1` и `dns_script_windows.go`).
 - **Кроссплатформенный Go-клиент (`cmd/dagami`, `cmd/dagami-cli`, `internal/portable`, `internal/desktop`, `internal/managed`):** Go 1.23, `CGO_ENABLED=0`, нативные окна (AppKit/GTK/Win32 через `purego`).
 - **Мобильный клиент (`mobile/`, `android/`):** Go mobile bindings (`mobile/mobile.go`) + Android Java (`MainActivity`, `KeystoreSigner`).
 - **Расширение браузера (`browser-extension/`):** MV3 Service Worker, `route.js`, `popup.js`; `config.js` генерируется Windows-клиентом (`SelectiveProxyRules.cs`).
@@ -14,22 +14,24 @@
   - `deployment/reserve/` — управление резервным пулом и маршрутами (`pool_admin.py`).
   - `deployment/dns-catalogue/` — обновление каталога DoH/DoT.
 
-## Текущая структура декомпозированных модулей Windows-клиента (`src/`)
+## Структура Windows-клиента (`src/`, 67 `.cs`-файлов)
 
 ```text
 src/
-  Core/            Program.cs, JobObjectManager.cs, Logger.cs
-  Configuration/   AppModels.cs, ConfigManager.cs, ProfileTransfer.cs
-  Proxy/           LocalProxyBridge.cs, ProxyEngine.cs
-  Dns/             DnsManager.cs
-  Diagnostics/     DiagnosticRunner.cs, LocalMonitoringSummary.cs
-  Ui/              MainForm.Core.cs, ModernizationDialogs.cs
-  Updates/         NativeUpdates.cs, UpdateInstaller.cs, UpdateUi.cs
-  Recovery/        RecoveryTool.cs
-  Security/        ManagedAccess.cs, ProxyAccess.cs
+  Applications/    11 файлов (AppProxyPolicy, Application*, JetBrains, Antigravity*, NativeShortcuts/LaunchBroker/Sessions)
+  Cli/              4 файла (CliRegionGate, NativeCli, NativeCliApps, WindowsCli)
+  Configuration/    3 файла (AppModels, ConfigManager, ProfileTransfer)
+  Core/             4 файла (Program, JobObjectManager, Logger, BugReports)
+  Diagnostics/      3 файла (DiagnosticRunner, LocalMonitoringSummary, ProxyDiagnostics)
+  Dns/             10 файлов (DnsManager, AnswerSanity, BrowserDiagnostics, DnsAgent/Benchmark/Catalogue/Providers/Transport, LocalPort53, SystemDnsManager)
+  Networking/       9 файлов (DpiDesync, DpiPacketSplitter, GatewayTransport, HttpWire, LoopbackPeer, RouteHealth, RouteStatistics, SelectiveProxyRules, WinDivertPacketTest)
+  Platform/         5 файлов (Brand, NativeStartup, ProxyEnvironment, WindowsMenu, WindowsNetworkProfile)
+  Proxy/            6 файлов (LocalProxyBridge, ProxyEngine, AiRoutePlan, AiServiceCoverage, AutomaticAiRoute, AutomaticSystemRoute)
+  Recovery/         1 файл (RecoveryTool)
+  Security/         2 файла (ManagedAccess, ProxyAccess)
+  Ui/               6 файлов (MainForm.Core, ModernizationDialogs, AntigravityUi, FluentUi, NativeUi, SimpleUi)
+  Updates/          3 файла (NativeUpdates, UpdateInstaller, UpdateUi)
 ```
-
-Оставшиеся 48 файлов сохраняют пути в корне `src/` для минимизации рисков и диффа, с последующим постепенным переносом в подпапки (`Networking/`, `Applications/`, `Platform/`, `Cli/`).
 
 ## Целевое ядро Go (`internal/core/` — экспериментальный слой)
 
