@@ -343,4 +343,57 @@ namespace DevProxyApp
             return null;
         }
     }
+
+    // Stores the optional startup UI mode preference ("simple" / "advanced") without altering legacy config.json.
+    public static class UiModePreference
+    {
+        public static string DefaultPath
+        {
+            get
+            {
+                return Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "DagamiAgentProxy",
+                    "ui-mode.txt");
+            }
+        }
+
+        public static bool LoadStartInSimpleMode(string path = null)
+        {
+            string file = string.IsNullOrWhiteSpace(path) ? DefaultPath : path;
+            if (!File.Exists(file)) return false;
+            try
+            {
+                string raw = File.ReadAllText(file, Encoding.UTF8).Trim().ToLowerInvariant();
+                return raw == "simple";
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        public static bool SaveStartInSimpleMode(bool simple, string path = null)
+        {
+            string file = string.IsNullOrWhiteSpace(path) ? DefaultPath : path;
+            try
+            {
+                string dir = Path.GetDirectoryName(file);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                byte[] bytes = Encoding.UTF8.GetBytes(simple ? "simple" : "advanced");
+                string tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    File.WriteAllBytes(tmp, bytes);
+                    if (File.Exists(file)) File.Replace(tmp, file, null);
+                    else File.Move(tmp, file);
+                }
+                finally
+                {
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                }
+                return true;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+    }
 }

@@ -236,6 +236,18 @@ class ModernizationChecks
             "Explicit flags with connection_policy_version=1 must be preserved");
     }
 
+    static void CheckUiModePreference(string root)
+    {
+        string path = Path.Combine(root, "ui-mode.txt");
+        Assert(!UiModePreference.LoadStartInSimpleMode(path), "Missing ui-mode.txt must default to advanced");
+        Assert(UiModePreference.SaveStartInSimpleMode(true, path), "SaveStartInSimpleMode(true) failed");
+        Assert(UiModePreference.LoadStartInSimpleMode(path), "Expected simple mode persisted");
+        Assert(UiModePreference.SaveStartInSimpleMode(false, path), "SaveStartInSimpleMode(false) failed");
+        Assert(!UiModePreference.LoadStartInSimpleMode(path), "Expected advanced mode persisted");
+        File.WriteAllText(path, "garbage");
+        Assert(!UiModePreference.LoadStartInSimpleMode(path), "Invalid ui-mode.txt must fall back to advanced");
+    }
+
     static int Main()
     {
         string root = Path.Combine(Path.GetTempPath(), "Dagami-modernization-" + Guid.NewGuid().ToString("N"));
@@ -246,7 +258,8 @@ class ModernizationChecks
             CheckProfileTransferAndQr(root);
             CheckDiagnosticsAndProbe();
             CheckConfigManagerJsonEdgeCases(root);
-            Console.WriteLine("PASS " + checks + " modernization checks (monitoring deltas/series/persistence, profile transfer/QR, diagnostics/redaction, ConfigManager JSON)");
+            CheckUiModePreference(root);
+            Console.WriteLine("PASS " + checks + " modernization checks (monitoring deltas/series/persistence, profile transfer/QR, diagnostics/redaction, ConfigManager JSON, UiModePreference)");
             return 0;
         }
         catch (Exception error)

@@ -765,6 +765,13 @@ namespace DevProxyApp
                     if (!Visible) _sessionRefreshTimer.Stop();
                     else { UpdateNativeStatus(); if (_showNativeLog) FlushNativeLog(); }
                 };
+                bool simpleAutoShown = false;
+                Shown += (s, e) => {
+                    if (!simpleAutoShown && UiModePreference.LoadStartInSimpleMode()) {
+                        simpleAutoShown = true;
+                        OpenSimpleModeDialog();
+                    }
+                };
             }
             Resize += (sender, e) => {
                 if (WindowState != FormWindowState.Minimized) _nativeRestoreState = WindowState;

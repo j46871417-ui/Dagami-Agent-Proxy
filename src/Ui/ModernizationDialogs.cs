@@ -796,7 +796,7 @@ namespace DevProxyApp
             _openRecovery = openRecovery;
 
             Text = "Dagami Agent Proxy — Простой режим";
-            ClientSize = new Size(520, 350);
+            ClientSize = new Size(520, 382);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -807,13 +807,14 @@ namespace DevProxyApp
 
             var root = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, Padding = new Padding(20), ColumnCount = 1, RowCount = 5
+                Dock = DockStyle.Fill, Padding = new Padding(20), ColumnCount = 1, RowCount = 6
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             string statusText = bridgeRunning && bridgePort > 0
@@ -867,6 +868,16 @@ namespace DevProxyApp
             row3.Controls.Add(support, 1, 0);
             root.Controls.Add(row3, 0, 3);
 
+            var startSimple = new CheckBox
+            {
+                Text = "Открывать простой режим при запуске",
+                AutoSize = true,
+                Checked = UiModePreference.LoadStartInSimpleMode(),
+                Margin = new Padding(2, 6, 0, 0)
+            };
+            startSimple.CheckedChanged += (s, e) => UiModePreference.SaveStartInSimpleMode(startSimple.Checked);
+            root.Controls.Add(startSimple, 0, 4);
+
             var advanced = new Button
             {
                 Text = "Перейти в расширенный режим",
@@ -874,7 +885,7 @@ namespace DevProxyApp
                 Dock = DockStyle.Bottom,
                 Height = 36
             };
-            root.Controls.Add(advanced, 0, 4);
+            root.Controls.Add(advanced, 0, 5);
             CancelButton = advanced;
             Controls.Add(root);
         }
