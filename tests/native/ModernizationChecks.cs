@@ -203,6 +203,39 @@ class ModernizationChecks
         }
     }
 
+    static void CheckConfigManagerJsonEdgeCases(string root)
+    {
+        var cfg = new ConfigManager();
+        var parse = typeof(ConfigManager).GetMethod("ParseJsonConfig",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert(parse != null, "Missing ConfigManager.ParseJsonConfig");
+
+        // Reordered keys, escaped quotes in names/paths, unicode escape, legacy plaintext profile, no policy version.
+        string json = "{"
+            + "\"custom_targets\":[{\"exe\":\"C:\\\\Apps\\\\My \\\"App\\\".exe\",\"name\":\"My \\\"App\\\"\",\"id\":\"custom-1\"}],"
+            + "\"profiles\":[{\"url\":\"http://legacy.invalid:8080\",\"name\":\"Legacy \\\"One\\\"\"}],"
+            + "\"checked_ids\":[\"custom-1\"],"
+            + "\"dns_obfuscation\":true,"
+            + "\"block_antigravity_updates\":true,"
+            + "\"dns_host\":\"dns\\u002eexample.invalid\","
+            + "\"use_proxy\":true"
+            + "}";
+        parse.Invoke(cfg, new object[] { json });
+        Assert(cfg.UseProxy, "Expected UseProxy=true");
+        Assert(cfg.DnsHost == "dns.example.invalid", "Unicode escape in dns_host failed: " + cfg.DnsHost);
+        Assert(!cfg.DnsObfuscation && !cfg.BlockAntigravityUpdates,
+            "Legacy config without connection_policy_version=1 must disable DnsObfuscation and BlockAntigravityUpdates");
+        Assert(cfg.Profiles.Count == 1 && cfg.Profiles[0].Name == "Legacy \"One\"" && cfg.Profiles[0].Url == "http://legacy.invalid:8080",
+            "Legacy profile with escaped quotes failed");
+        Assert(cfg.CustomTargets.Count == 1 && cfg.CustomTargets[0].DisplayName == "My \"App\"" && cfg.CustomTargets[0].ExePath == "C:\\Apps\\My \"App\".exe",
+            "Custom target with reordered keys/escaped quotes failed");
+
+        // With connection_policy_version=1 explicit flags are preserved.
+        parse.Invoke(cfg, new object[] { "{\"connection_policy_version\":1,\"dns_obfuscation\":true,\"block_antigravity_updates\":true}" });
+        Assert(cfg.DnsObfuscation && cfg.BlockAntigravityUpdates,
+            "Explicit flags with connection_policy_version=1 must be preserved");
+    }
+
     static int Main()
     {
         string root = Path.Combine(Path.GetTempPath(), "Dagami-modernization-" + Guid.NewGuid().ToString("N"));
@@ -212,7 +245,8 @@ class ModernizationChecks
             CheckMonitoringDeltasAndPersistence(root);
             CheckProfileTransferAndQr(root);
             CheckDiagnosticsAndProbe();
-            Console.WriteLine("PASS " + checks + " modernization checks (monitoring deltas/series/persistence, profile transfer/QR, diagnostics/redaction)");
+            CheckConfigManagerJsonEdgeCases(root);
+            Console.WriteLine("PASS " + checks + " modernization checks (monitoring deltas/series/persistence, profile transfer/QR, diagnostics/redaction, ConfigManager JSON)");
             return 0;
         }
         catch (Exception error)

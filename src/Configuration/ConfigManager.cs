@@ -557,198 +557,186 @@ namespace DevProxyApp
                 throw;
             }
         }
-        void ParseJsonConfig(string json)
-
+        static string GetJsonString(Dictionary<string, object> map, string key, out bool found)
         {
-
-            var selection = string.IsNullOrWhiteSpace(json) || json.Length > 1024*1024 ? null :
-                new JavaScriptSerializer { MaxJsonLength=1024*1024 }.DeserializeObject(json) as Dictionary<string,object>;
-            if (selection == null) throw new InvalidDataException("Некорректный файл настроек.");
-            object selectedMode, selectedAddress, selectedGemini, reserve, verifiedRoutes, activeReserve;
-            object external, externalRecords, activeExternal, useFailover;
-            _externalProfiles = selection.TryGetValue("external_profiles_protected",out externalRecords)
-                ? new JavaScriptSerializer().Deserialize<Dictionary<string,string[]>>(UnprotectString(externalRecords as string ?? "") ?? "{}")
-                  ?? new Dictionary<string,string[]>()
-                : new Dictionary<string,string[]>();
-            string externalId=selection.TryGetValue("selected_external_client",out external)?external as string:null;
-            SelectedExternalClient=SavedExternalProfile(externalId)==null?null:externalId;
-            AutomaticHttpsFailover=selection.TryGetValue("automatic_https_failover",out useFailover)&&object.Equals(useFailover,true);
-            AutomaticHttpsReserve = selection.TryGetValue("automatic_https_reserve_protected",out reserve) ? UnprotectString(reserve as string ?? "") : null;
-            _verifiedAiRoutes = selection.TryGetValue("verified_ai_routes_protected",out verifiedRoutes)
-                ? new JavaScriptSerializer().Deserialize<Dictionary<string,string[]>>(UnprotectString(verifiedRoutes as string ?? "") ?? "{}")
-                  ?? new Dictionary<string,string[]>()
-                : new Dictionary<string,string[]>();
-            string mode = selection.TryGetValue("saved_proxy_mode",out selectedMode) ? selectedMode as string : null;
-            SavedProxyMode = mode == "key" || mode == "paid" || mode == "public" || mode == "custom" ? mode : null;
-            SavedProxyAddress = selection.TryGetValue("saved_proxy_address_protected",out selectedAddress) ? UnprotectString(selectedAddress as string ?? "") : null;
-            SavedProxyRequireGemini = selection.TryGetValue("saved_proxy_require_gemini",out selectedGemini) && object.Equals(selectedGemini,true);
-            // Protected values are preferred; legacy plaintext is read only for migration.
-
-            Match mProtectedProxy = Regex.Match(json, @"\""last_proxy_protected\""\s*:\s*\""([^\""]*)\""");
-
-            if (mProtectedProxy.Success)
-
-                LastProxy = UnprotectString(UnescapeJson(mProtectedProxy.Groups[1].Value));
-
-            else
-
+            object raw;
+            if (map != null && map.TryGetValue(key, out raw) && raw is string)
             {
+                found = true;
+                return (string)raw;
+            }
+            found = false;
+            return null;
+        }
 
-                Match mProxy = Regex.Match(json, @"\""last_proxy\""\s*:\s*\""([^\""]*)\""");
+        static bool GetJsonBool(Dictionary<string, object> map, string key, bool fallback)
+        {
+            object raw;
+            if (map != null && map.TryGetValue(key, out raw) && raw is bool)
+                return (bool)raw;
+            return fallback;
+        }
 
-                if (mProxy.Success) LastProxy = UnescapeJson(mProxy.Groups[1].Value);
+        static object[] GetJsonArray(Dictionary<string, object> map, string key)
+        {
+            object raw;
+            if (map == null || !map.TryGetValue(key, out raw) || raw == null)
+                return null;
+            if (raw is object[]) return (object[])raw;
+            var list = raw as System.Collections.ArrayList;
+            return list != null ? list.ToArray() : null;
+        }
 
+        void ParseJsonConfig(string json)
+        {
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 1024 * 1024 };
+            var selection = string.IsNullOrWhiteSpace(json) || json.Length > 1024 * 1024
+                ? null
+                : serializer.DeserializeObject(json) as Dictionary<string, object>;
+            if (selection == null) throw new InvalidDataException("Некорректный файл настроек.");
+
+            object externalRecords, verifiedRoutes, policyVersionRaw;
+            bool found;
+
+            _externalProfiles = selection.TryGetValue("external_profiles_protected", out externalRecords)
+                ? serializer.Deserialize<Dictionary<string, string[]>>(UnprotectString(externalRecords as string ?? "") ?? "{}")
+                  ?? new Dictionary<string, string[]>()
+                : new Dictionary<string, string[]>();
+            string externalId = GetJsonString(selection, "selected_external_client", out found);
+            SelectedExternalClient = SavedExternalProfile(externalId) == null ? null : externalId;
+            AutomaticHttpsFailover = GetJsonBool(selection, "automatic_https_failover", false);
+            string reserveRaw = GetJsonString(selection, "automatic_https_reserve_protected", out found);
+            AutomaticHttpsReserve = found ? UnprotectString(reserveRaw ?? "") : null;
+            _verifiedAiRoutes = selection.TryGetValue("verified_ai_routes_protected", out verifiedRoutes)
+                ? serializer.Deserialize<Dictionary<string, string[]>>(UnprotectString(verifiedRoutes as string ?? "") ?? "{}")
+                  ?? new Dictionary<string, string[]>()
+                : new Dictionary<string, string[]>();
+
+            string mode = GetJsonString(selection, "saved_proxy_mode", out found);
+            SavedProxyMode = mode == "key" || mode == "paid" || mode == "public" || mode == "custom" ? mode : null;
+            string savedAddrRaw = GetJsonString(selection, "saved_proxy_address_protected", out found);
+            SavedProxyAddress = found ? UnprotectString(savedAddrRaw ?? "") : null;
+            SavedProxyRequireGemini = GetJsonBool(selection, "saved_proxy_require_gemini", false);
+
+            // Protected values are preferred; legacy plaintext is read only for migration.
+            string protectedProxy = GetJsonString(selection, "last_proxy_protected", out found);
+            if (found)
+            {
+                LastProxy = UnprotectString(protectedProxy ?? "");
+            }
+            else
+            {
+                string legacyProxy = GetJsonString(selection, "last_proxy", out found);
+                if (found) LastProxy = legacyProxy ?? "";
             }
 
-            ActiveAutomaticHttpsReserve = selection.TryGetValue("active_automatic_https_reserve",out activeReserve) && object.Equals(activeReserve,true);
-            ActiveExternalDns = selection.TryGetValue("active_external_dns",out activeExternal)&&object.Equals(activeExternal,true);
-            Match customProxy = Regex.Match(json, @"\""custom_proxy_protected\""\s*:\s*\""([^\""]*)\""");
-            if (customProxy.Success) CustomProxy = UnprotectString(UnescapeJson(customProxy.Groups[1].Value));
-            // set_system_env
+            ActiveAutomaticHttpsReserve = GetJsonBool(selection, "active_automatic_https_reserve", false);
+            ActiveExternalDns = GetJsonBool(selection, "active_external_dns", false);
 
-            Match mEnv = Regex.Match(json, @"\""set_system_env\""\s*:\s*(true|false)");
+            string customProxy = GetJsonString(selection, "custom_proxy_protected", out found);
+            if (found) CustomProxy = UnprotectString(customProxy ?? "");
 
-            if (mEnv.Success) SetSystemEnv = mEnv.Groups[1].Value.ToLower() == "true";
+            SetSystemEnv = GetJsonBool(selection, "set_system_env", SetSystemEnv);
+            PublicProxySelected = GetJsonBool(selection, "public_proxy_selected", false);
+            UseProxy = GetJsonBool(selection, "use_proxy", UseProxy);
+            UseDagamiDns = GetJsonBool(selection, "use_dagami_dns", UseDagamiDns);
 
-            // use_dagami_dns
+            string dnsHost = GetJsonString(selection, "dns_host", out found);
+            if (found && !string.IsNullOrEmpty(dnsHost)) DnsHost = dnsHost;
 
-            PublicProxySelected = Regex.IsMatch(json, @"""public_proxy_selected""\s*:\s*true\b");
-            Match mUseProxy = Regex.Match(json, @"\""use_proxy\""\s*:\s*(true|false)");
-            if (mUseProxy.Success) UseProxy = mUseProxy.Groups[1].Value.ToLower() == "true";
-            Match mDns = Regex.Match(json, @"\""use_dagami_dns\""\s*:\s*(true|false)");
+            PrepareAntigravityClient = GetJsonBool(selection, "prepare_antigravity_client", PrepareAntigravityClient);
+            BlockAntigravityUpdates = GetJsonBool(selection, "block_antigravity_updates", BlockAntigravityUpdates);
+            DnsObfuscation = GetJsonBool(selection, "dns_obfuscation", DnsObfuscation);
 
-            if (mDns.Success) UseDagamiDns = mDns.Groups[1].Value.ToLower() == "true";
+            string dpiMode = GetJsonString(selection, "dpi_desync_mode", out found);
+            if (found && !string.IsNullOrEmpty(dpiMode)) DpiDesyncMode = dpiMode;
 
-            Match mDnsHost = Regex.Match(json, @"\""dns_host\""\s*:\s*\""([^\""]+)\""");
-
-            if (mDnsHost.Success) DnsHost = UnescapeJson(mDnsHost.Groups[1].Value);
-
-            Match mPrepare = Regex.Match(json, @"\""prepare_antigravity_client\""\s*:\s*(true|false)");
-
-            if (mPrepare.Success) PrepareAntigravityClient = mPrepare.Groups[1].Value == "true";
-
-            Match mBlockUpdates = Regex.Match(json, @"\""block_antigravity_updates\""\s*:\s*(true|false)");
-
-            if (mBlockUpdates.Success) BlockAntigravityUpdates = mBlockUpdates.Groups[1].Value == "true";
-
-            Match mDnsObf = Regex.Match(json, @"\""dns_obfuscation\""\s*:\s*(true|false)");
-
-            if (mDnsObf.Success) DnsObfuscation = mDnsObf.Groups[1].Value == "true";
-
-            Match mDpiMode = Regex.Match(json, @"\""dpi_desync_mode\""\s*:\s*\""([^\""]+)\""");
-
-            if (mDpiMode.Success) DpiDesyncMode = UnescapeJson(mDpiMode.Groups[1].Value);
-            if (!Regex.IsMatch(json, @"""connection_policy_version""\s*:\s*1(?:\s*[,}])")) {
+            bool hasPolicyV1 = selection.TryGetValue("connection_policy_version", out policyVersionRaw) &&
+                ((policyVersionRaw is int && (int)policyVersionRaw == 1) ||
+                 (policyVersionRaw is long && (long)policyVersionRaw == 1L));
+            if (!hasPolicyV1)
+            {
                 if (DnsObfuscation || BlockAntigravityUpdates)
                     Logger.Log("[Config] Старый формат: дробление TLS и блокировка обновлений отключены. Их можно включить явно в дополнительных параметрах и сохранить.");
                 DnsObfuscation = false;
                 BlockAntigravityUpdates = false;
             }
 
-            // checked_ids
-
-            Match mChecked = Regex.Match(json, @"\""checked_ids\""\s*:\s*\[([^\]]*)\]");
-
-            if (mChecked.Success)
-
+            var checkedArr = GetJsonArray(selection, "checked_ids");
+            if (checkedArr != null)
             {
-
                 CheckedIds.Clear();
-
-                foreach (Match idMatch in Regex.Matches(mChecked.Groups[1].Value, @"\""([^\""]+)\"""))
-
+                foreach (var item in checkedArr)
                 {
-
-                    CheckedIds.Add(idMatch.Groups[1].Value);
-
+                    var id = item as string;
+                    if (!string.IsNullOrEmpty(id)) CheckedIds.Add(id);
                 }
-
             }
 
-            // profiles
-
-            Match mProf = Regex.Match(json, @"\""profiles\""\s*:\s*\[(.*?)\]\s*,\s*\""custom", RegexOptions.Singleline);
-
-            if (mProf.Success)
-
+            var profilesArr = GetJsonArray(selection, "profiles");
+            if (profilesArr != null)
             {
-
                 Profiles.Clear();
-
-                foreach (Match pMatch in Regex.Matches(mProf.Groups[1].Value, @"\{\s*\""name\""\s*:\s*\""([^\""]+)\""\s*,\s*\""url_protected\""\s*:\s*\""([^\""]+)\""\s*\}"))
-
+                var legacyPlain = new List<ProxyProfileItem>();
+                foreach (var item in profilesArr)
                 {
-
-                    Profiles.Add(new ProxyProfileItem {
-
-                        Name = UnescapeJson(pMatch.Groups[1].Value),
-
-                        Url = UnprotectString(UnescapeJson(pMatch.Groups[2].Value))
-
-                    });
-
+                    var p = item as Dictionary<string, object>;
+                    if (p == null) continue;
+                    string name = GetJsonString(p, "name", out found);
+                    if (!found || string.IsNullOrEmpty(name)) continue;
+                    string urlProtected = GetJsonString(p, "url_protected", out found);
+                    if (found && !string.IsNullOrEmpty(urlProtected))
+                    {
+                        Profiles.Add(new ProxyProfileItem { Name = name, Url = UnprotectString(urlProtected) });
+                        continue;
+                    }
+                    string urlPlain = GetJsonString(p, "url", out found);
+                    if (found && !string.IsNullOrEmpty(urlPlain))
+                    {
+                        legacyPlain.Add(new ProxyProfileItem { Name = name, Url = urlPlain });
+                    }
                 }
-
-                foreach (Match pMatch in Regex.Matches(mProf.Groups[1].Value, @"\{\s*\""name\""\s*:\s*\""([^\""]+)\""\s*,\s*\""url\""\s*:\s*\""([^\""]+)\""\s*\}"))
-
-                {
-
-                    Profiles.Add(new ProxyProfileItem {
-
-                        Name = UnescapeJson(pMatch.Groups[1].Value),
-
-                        Url = UnescapeJson(pMatch.Groups[2].Value)
-
-                    });
-
-                }
-
+                Profiles.AddRange(legacyPlain);
             }
 
-            // custom_targets
-
-            Match mCust = Regex.Match(json, @"\""custom_targets\""\s*:\s*\[(.*?)\]", RegexOptions.Singleline);
-
-            if (mCust.Success)
-
+            var customArr = GetJsonArray(selection, "custom_targets");
+            if (customArr != null)
             {
-
                 CustomTargets.Clear();
-
-                foreach (Match cMatch in Regex.Matches(mCust.Groups[1].Value, @"\{\s*\""id\""\s*:\s*\""([^\""]+)\""\s*,\s*\""name\""\s*:\s*\""([^\""]+)\""\s*,\s*\""exe\""\s*:\s*\""([^\""]*)\""\s*\}"))
-
+                foreach (var item in customArr)
                 {
-
-                    CustomTargets.Add(new AppTarget {
-
-                        Id = UnescapeJson(cMatch.Groups[1].Value),
-
-                        DisplayName = UnescapeJson(cMatch.Groups[2].Value),
-
-                        ExePath = UnescapeJson(cMatch.Groups[3].Value),
-
+                    var t = item as Dictionary<string, object>;
+                    if (t == null) continue;
+                    bool hasId, hasName, hasExe;
+                    string id = GetJsonString(t, "id", out hasId);
+                    string name = GetJsonString(t, "name", out hasName);
+                    string exe = GetJsonString(t, "exe", out hasExe);
+                    if (!hasId || string.IsNullOrEmpty(id) || !hasName || string.IsNullOrEmpty(name) || !hasExe) continue;
+                    CustomTargets.Add(new AppTarget
+                    {
+                        Id = id,
+                        DisplayName = name,
+                        ExePath = exe ?? "",
                         IsCustom = true
-
                     });
-
                 }
-
             }
 
-            Match mEnvBackup = Regex.Match(json, @"\""environment_backup\""\s*:\s*\[(.*?)\]", RegexOptions.Singleline);
-
-            if (mEnvBackup.Success)
-
+            var envArr = GetJsonArray(selection, "environment_backup");
+            if (envArr != null)
             {
-
                 EnvironmentBackup.Clear();
-
-                foreach (Match entry in Regex.Matches(mEnvBackup.Groups[1].Value, @"\{\s*\""name\""\s*:\s*\""([^\""]+)\""\s*,\s*\""value_protected\""\s*:\s*\""([^\""]*)\""\s*\}"))
-
-                    EnvironmentBackup[UnescapeJson(entry.Groups[1].Value)] = UnprotectString(UnescapeJson(entry.Groups[2].Value));
-
+                foreach (var item in envArr)
+                {
+                    var e = item as Dictionary<string, object>;
+                    if (e == null) continue;
+                    bool hasName, hasVal;
+                    string name = GetJsonString(e, "name", out hasName);
+                    string valProt = GetJsonString(e, "value_protected", out hasVal);
+                    if (!hasName || string.IsNullOrEmpty(name) || !hasVal) continue;
+                    EnvironmentBackup[name] = UnprotectString(valProt ?? "");
+                }
             }
-
         }
 
         public void CaptureEnvironmentBackup(IEnumerable<string> names) {
