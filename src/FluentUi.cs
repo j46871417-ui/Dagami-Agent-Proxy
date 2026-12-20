@@ -463,7 +463,7 @@ namespace DevProxyApp
             FluentTheme.SetMode(_themeMode);
             DoubleBuffered = true;
             SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint, true);
-            Text = Brand.Name + " — приложения и подключения";
+            Text = Brand.Name + " " + Brand.ReleaseTag + " · mod — приложения и подключения";
             Icon = Brand.LoadIcon();
             Font = new Font("Segoe UI", 10);
             ForeColor = FluentTheme.Text;
@@ -507,7 +507,7 @@ namespace DevProxyApp
             _themeLink.ContextMenuStrip = CreateThemeMenu();
             _themeLink.LinkClicked += (s,e) => _themeLink.ContextMenuStrip.Show(_themeLink, 0, _themeLink.Height);
             footer.Controls.Add(_themeLink);
-            _updateLink = new LinkLabel { Text = "Обновления\n"+Brand.ReleaseTag, Size = new Size(168,38), AutoSize=false, Font=new Font("Segoe UI",9), LinkColor=FluentTheme.Muted, LinkBehavior=LinkBehavior.HoverUnderline, AccessibleName="Обновления GitHub; установлено "+Brand.ReleaseTag, Margin=new Padding(0,0,0,8) };
+            _updateLink = new LinkLabel { Text = "Обновления\n"+Brand.ReleaseTag+" · mod", Size = new Size(168,38), AutoSize=false, Font=new Font("Segoe UI",9), LinkColor=FluentTheme.Muted, LinkBehavior=LinkBehavior.HoverUnderline, AccessibleName="Обновления GitHub; установлено "+Brand.ReleaseTag, Margin=new Padding(0,0,0,8) };
             _updateLink.LinkClicked+=(sender,e)=>ExecuteNativeAction(OpenUpdates);
             footer.Controls.Add(_updateLink);
             var donate = new LinkLabel { Text = "Поддержать проект", AutoSize = true, LinkBehavior = LinkBehavior.HoverUnderline, LinkColor = FluentTheme.Accent, Margin = new Padding(0, 0, 0, 12), AccessibleName = "Как поддержать разработку Dagami" };
@@ -729,6 +729,9 @@ namespace DevProxyApp
             var statisticsButton = new FluentButton { Name = "RouteStatisticsPreferences", Text = "Статистика подключения…", Width = 218, Height = 36 };
             statisticsButton.Click += (sender, e) => EditRouteStatisticsPreferences();
             reportActions.Controls.Add(statisticsButton);
+            var profilesButton = new FluentButton { Name = "ProfilesTransferButton", Text = "Профили (импорт/экспорт)…", Width = 225, Height = 36 };
+            profilesButton.Click += (sender, e) => OpenProfilesDialog();
+            reportActions.Controls.Add(profilesButton);
             logCard.Controls.Add(reportActions);
             Panel settingsPage = BuildFlatConnectionPage(connectionSettings,advancedSettings);
             Panel dnsPage = BuildDnsPage();

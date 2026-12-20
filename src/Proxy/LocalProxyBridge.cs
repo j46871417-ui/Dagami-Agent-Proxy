@@ -201,6 +201,9 @@ namespace DevProxyApp
         private int _activeConnections;
         private long _totalConnections, _establishedTunnels;
         private long _paidSent, _paidReceived, _reserveSent, _reserveReceived;
+        private long _totalSent, _totalReceived;
+        public long TotalSentBytes { get { return Interlocked.Read(ref _totalSent); } }
+        public long TotalReceivedBytes { get { return Interlocked.Read(ref _totalReceived); } }
         private enum TunnelTraffic { None, Paid, Reserve }
 
         internal string MeteredTrafficStatus {
@@ -217,6 +220,8 @@ namespace DevProxyApp
         }
 
         private void AddTunnelTraffic(TunnelTraffic traffic, bool upload, int count) {
+            if (upload) Interlocked.Add(ref _totalSent, count);
+            else Interlocked.Add(ref _totalReceived, count);
             switch (traffic) {
                 case TunnelTraffic.Paid:
                     if (upload) Interlocked.Add(ref _paidSent, count);

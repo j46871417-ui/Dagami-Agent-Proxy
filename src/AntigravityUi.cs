@@ -9,6 +9,35 @@ namespace DevProxyApp
     public partial class MainForm
     {
         private TextBox _antigravityReport;
+        private readonly LocalMonitoringHistory _monitoringHistory = new LocalMonitoringHistory();
+
+        private void OpenDiagnosticCenter()
+        {
+            string target = _probeService != null ? _probeService.Text : "Все сервисы";
+            int port = _bridgePort;
+            bool running = _rescueBridge != null && _rescueBridge.ServesSelectivePac;
+            string lastErr = _appFeedback != null ? _appFeedback.Text : "";
+            using (var dialog = new DiagnosticCenterDialog(() => DiagnosticRunner.Run(target, port, running, lastErr)))
+                ShowThemedDialog(dialog);
+        }
+
+        private void OpenMonitoringDialog()
+        {
+            using (var dialog = new MonitoringDialog(_monitoringHistory, () => _rescueBridge))
+                ShowThemedDialog(dialog);
+        }
+
+        private void OpenRecoveryPreviewDialog()
+        {
+            using (var dialog = new RecoveryPreviewDialog())
+                ShowThemedDialog(dialog);
+        }
+
+        private void OpenProfilesDialog()
+        {
+            using (var dialog = new ProfilesDialog())
+                ShowThemedDialog(dialog);
+        }
 
         private async void RunBrowserDnsDiagnostics() {
             if(_preview||_nativeBusy)return;
@@ -33,7 +62,7 @@ namespace DevProxyApp
             var page = new FluentLayout { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = FluentTheme.Background };
             page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             page.RowStyles.Add(new RowStyle(SizeType.Absolute, 146));
-            page.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
+            page.RowStyles.Add(new RowStyle(SizeType.Absolute, 86));
             page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var card = new FluentCard { Dock = DockStyle.Fill, Padding = new Padding(16, 12, 16, 12), Margin = new Padding(0, 0, 0, 8) };
             var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = FluentTheme.Surface };
@@ -56,7 +85,10 @@ namespace DevProxyApp
             body.Controls.Add(routeActions, 0, 2);
             body.RowStyles.Add(new RowStyle(SizeType.Absolute, 30)); body.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             card.Controls.Add(body); page.Controls.Add(card, 0, 0);
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = true };
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoScroll = false };
+            AddNativeButton(actions, "Почему не работает?", OpenDiagnosticCenter).Primary = true;
+            AddNativeButton(actions, "Мониторинг", OpenMonitoringDialog);
+            AddNativeButton(actions, "Предпросмотр DNS", OpenRecoveryPreviewDialog);
             AddNativeButton(actions, "Вход в Antigravity", OpenAntigravityLogin);
             AddNativeButton(actions, "Проверить Antigravity", () => RunAntigravityOperation("diagnose"));
             AddNativeButton(actions,"Браузеры и порт 53",RunBrowserDnsDiagnostics);
