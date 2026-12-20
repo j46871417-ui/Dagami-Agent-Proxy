@@ -159,7 +159,12 @@ func (t terminal) command(args []string) error {
 		if len(args) > 2 || len(args) == 2 && args[1] != "--json" {
 			return usage("status [--json]")
 		}
+		if len(args) == 2 && experimentalCoreEnabled() {
+			return t.runCoreCommand(c, []string{"status"})
+		}
 		return t.status(c, len(args) == 2)
+	case "core":
+		return t.runCoreCommand(c, args[1:])
 	case "apps":
 		if len(args) == 2 && args[1] == "--json" {
 			return json.NewEncoder(os.Stdout).Encode(c.Snapshot().State.Apps)
