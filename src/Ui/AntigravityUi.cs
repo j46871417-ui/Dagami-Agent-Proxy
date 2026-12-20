@@ -39,6 +39,27 @@ namespace DevProxyApp
                 ShowThemedDialog(dialog);
         }
 
+        private void OpenSimpleModeDialog()
+        {
+            string target = _probeService != null ? _probeService.Text : "Все сервисы";
+            int port = _bridgePort;
+            bool running = _rescueBridge != null && _rescueBridge.ServesSelectivePac;
+            string lastErr = _appFeedback != null ? _appFeedback.Text : "";
+            using (var dialog = new SimpleModeDialog(
+                running,
+                port,
+                target,
+                selected =>
+                {
+                    using (var diag = new DiagnosticCenterDialog(t => DiagnosticRunner.Run(t, port, running, lastErr), selected))
+                        ShowThemedDialog(diag);
+                },
+                OpenRecoveryPreviewDialog))
+            {
+                ShowThemedDialog(dialog);
+            }
+        }
+
         private async void RunBrowserDnsDiagnostics() {
             if(_preview||_nativeBusy)return;
             _nativeBusy=true;SetNativeButtonsEnabled(false);_antigravityReport.Text="Проверяем настройки браузеров и порт 53…";
@@ -88,6 +109,7 @@ namespace DevProxyApp
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoScroll = false };
             AddNativeButton(actions, "Почему не работает?", OpenDiagnosticCenter).Primary = true;
             AddNativeButton(actions, "Мониторинг", OpenMonitoringDialog);
+            AddNativeButton(actions, "Простой режим", OpenSimpleModeDialog);
             AddNativeButton(actions, "Предпросмотр DNS", OpenRecoveryPreviewDialog);
             AddNativeButton(actions, "Вход в Antigravity", OpenAntigravityLogin);
             AddNativeButton(actions, "Проверить Antigravity", () => RunAntigravityOperation("diagnose"));

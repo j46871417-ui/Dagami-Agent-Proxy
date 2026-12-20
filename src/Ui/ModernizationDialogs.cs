@@ -779,5 +779,105 @@ namespace DevProxyApp
             }
         }
     }
+    internal sealed class SimpleModeDialog : Form
+    {
+        private readonly ComboBox _servicePicker;
+        private readonly Action<string> _openDiagnostics;
+        private readonly Action _openRecovery;
+
+        internal SimpleModeDialog(
+            bool bridgeRunning,
+            int bridgePort,
+            string initialService,
+            Action<string> openDiagnostics,
+            Action openRecovery)
+        {
+            _openDiagnostics = openDiagnostics;
+            _openRecovery = openRecovery;
+
+            Text = "Dagami Agent Proxy — Простой режим";
+            ClientSize = new Size(520, 350);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = FluentTheme.Background;
+            ForeColor = FluentTheme.Text;
+            Font = new Font("Segoe UI", 10f);
+
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, Padding = new Padding(20), ColumnCount = 1, RowCount = 5
+            };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            string statusText = bridgeRunning && bridgePort > 0
+                ? "Подключение активно. Приложения могут работать через Dagami."
+                : "Подключение сейчас остановлено. Запустите его на главном экране или проверьте состояние.";
+            var statusLabel = new Label
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(12),
+                BackColor = FluentTheme.Surface,
+                ForeColor = bridgeRunning && bridgePort > 0 ? Color.FromArgb(24, 134, 75) : FluentTheme.Text,
+                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+                Text = statusText
+            };
+            root.Controls.Add(statusLabel, 0, 0);
+
+            var pickerRow = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(0, 10, 0, 0) };
+            pickerRow.Controls.Add(new Label { Text = "Приложение:", AutoSize = true, Margin = new Padding(0, 5, 10, 0) });
+            _servicePicker = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+            _servicePicker.Items.AddRange(new object[] { "Все сервисы", "Antigravity", "Gemini", "Cursor", "Codex", "Claude" });
+            int idx = _servicePicker.Items.IndexOf(initialService ?? "");
+            _servicePicker.SelectedIndex = idx >= 0 ? idx : 0;
+            pickerRow.Controls.Add(_servicePicker);
+            root.Controls.Add(pickerRow, 0, 1);
+
+            var diagnose = new Button
+            {
+                Text = "Почему не работает? (Проверить)",
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 4, 0, 4),
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold)
+            };
+            diagnose.Click += (s, e) =>
+            {
+                if (_openDiagnostics != null) _openDiagnostics(Convert.ToString(_servicePicker.SelectedItem));
+            };
+            root.Controls.Add(diagnose, 0, 2);
+
+            var row3 = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+            row3.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            row3.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            var recovery = new Button { Text = "Восстановление (просмотр)", Dock = DockStyle.Fill, Margin = new Padding(0, 4, 6, 4) };
+            var support = new Button { Text = "Поддержка", Dock = DockStyle.Fill, Margin = new Padding(6, 4, 0, 4) };
+            recovery.Click += (s, e) => { if (_openRecovery != null) _openRecovery(); };
+            support.Click += (s, e) =>
+            {
+                try { Process.Start(new ProcessStartInfo(BugReports.Site) { UseShellExecute = true }); }
+                catch (Exception err) { MessageBox.Show(this, "Не удалось открыть страницу поддержки: " + err.GetType().Name, "Поддержка", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            };
+            row3.Controls.Add(recovery, 0, 0);
+            row3.Controls.Add(support, 1, 0);
+            root.Controls.Add(row3, 0, 3);
+
+            var advanced = new Button
+            {
+                Text = "Перейти в расширенный режим",
+                DialogResult = DialogResult.Cancel,
+                Dock = DockStyle.Bottom,
+                Height = 36
+            };
+            root.Controls.Add(advanced, 0, 4);
+            CancelButton = advanced;
+            Controls.Add(root);
+        }
+    }
 #endif
 }
