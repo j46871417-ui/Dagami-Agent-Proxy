@@ -60,6 +60,12 @@ namespace DevProxyApp
 
         public string Url { get; set; }
 
+        public string ColorTag { get; set; }
+
+        public bool Favorite { get; set; }
+
+        public string DnsHost { get; set; }
+
         public override string ToString()
 
         {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Text;
@@ -11,7 +12,8 @@ namespace DevProxyApp
 #if !DAGAMI_CLI
     internal sealed class DiagnosticCenterDialog : Form
     {
-        private readonly Func<DiagnosticReport> _runner;
+        private readonly Func<string, DiagnosticReport> _runner;
+        private readonly ComboBox _targetPicker;
         private readonly ListView _steps;
         private readonly TextBox _details;
         private readonly Label _summary;
@@ -19,15 +21,21 @@ namespace DevProxyApp
         private readonly Button _copy;
         private readonly Button _saveTxt;
         private readonly Button _saveJson;
+        private readonly Button _sendSupport;
         private DiagnosticReport _lastReport;
         private bool _running;
 
         internal DiagnosticCenterDialog(Func<DiagnosticReport> runner)
+            : this(target => runner(), "Все сервисы")
+        {
+        }
+
+        internal DiagnosticCenterDialog(Func<string, DiagnosticReport> runner, string initialTarget)
         {
             _runner = runner;
             Text = "Диагностика — «Почему не работает?»";
-            ClientSize = new Size(820, 560);
-            MinimumSize = new Size(680, 440);
+            ClientSize = new Size(860, 580);
+            MinimumSize = new Size(700, 460);
             StartPosition = FormStartPosition.CenterParent;
             BackColor = FluentTheme.Background;
             ForeColor = FluentTheme.Text;
@@ -35,21 +43,31 @@ namespace DevProxyApp
 
             var root = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, Padding = new Padding(14), ColumnCount = 1, RowCount = 4
+                Dock = DockStyle.Fill, Padding = new Padding(14), ColumnCount = 1, RowCount = 5
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
 
+            var top = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight };
+            top.Controls.Add(new Label { Text = "Приложение / сервис:", AutoSize = true, Margin = new Padding(0, 6, 8, 0) });
+            _targetPicker = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
+            _targetPicker.Items.AddRange(new object[] { "Все сервисы", "Antigravity", "Gemini", "Cursor", "Codex", "Claude" });
+            int idx = _targetPicker.Items.IndexOf(initialTarget ?? "");
+            _targetPicker.SelectedIndex = idx >= 0 ? idx : 0;
+            top.Controls.Add(_targetPicker);
+            root.Controls.Add(top, 0, 0);
+
             _summary = new Label
             {
                 Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
                 Text = "Готово к проверке. Секреты автоматически скрываются."
             };
-            root.Controls.Add(_summary, 0, 0);
+            root.Controls.Add(_summary, 0, 1);
 
             _steps = new ListView
             {
@@ -57,11 +75,11 @@ namespace DevProxyApp
                 BackColor = FluentTheme.Surface, ForeColor = FluentTheme.Text
             };
             _steps.Columns.Add("Статус", 95);
-            _steps.Columns.Add("Этап", 210);
+            _steps.Columns.Add("Этап", 230);
             _steps.Columns.Add("Время", 75);
-            _steps.Columns.Add("Объяснение", 390);
+            _steps.Columns.Add("Объяснение", 410);
             _steps.SelectedIndexChanged += (s, e) => ShowSelectedDetails();
-            root.Controls.Add(_steps, 0, 1);
+            root.Controls.Add(_steps, 0, 2);
 
             _details = new TextBox
             {
@@ -69,13 +87,14 @@ namespace DevProxyApp
                 WordWrap = true, Font = new Font("Consolas", 9.5f),
                 BackColor = FluentTheme.Surface, ForeColor = FluentTheme.Text
             };
-            root.Controls.Add(_details, 0, 2);
+            root.Controls.Add(_details, 0, 3);
 
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 6, 0, 0) };
             _rerun = new Button { Text = "Запустить снова", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
             _copy = new Button { Text = "Копировать отчёт", AutoSize = true, Enabled = false, Padding = new Padding(8, 2, 8, 2) };
             _saveTxt = new Button { Text = "Сохранить .txt", AutoSize = true, Enabled = false, Padding = new Padding(8, 2, 8, 2) };
             _saveJson = new Button { Text = "Сохранить .json", AutoSize = true, Enabled = false, Padding = new Padding(8, 2, 8, 2) };
+            _sendSupport = new Button { Text = "Отправить в поддержку…", AutoSize = true, Enabled = false, Padding = new Padding(8, 2, 8, 2) };
             var close = new Button { Text = "Закрыть", DialogResult = DialogResult.Cancel, AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
 
             _rerun.Click += async (s, e) => await RunAsync();
@@ -87,9 +106,10 @@ namespace DevProxyApp
             };
             _saveTxt.Click += (s, e) => SaveReport(false);
             _saveJson.Click += (s, e) => SaveReport(true);
+            _sendSupport.Click += (s, e) => OpenSupportWithConsent();
 
-            actions.Controls.AddRange(new Control[] { _rerun, _copy, _saveTxt, _saveJson, close });
-            root.Controls.Add(actions, 0, 3);
+            actions.Controls.AddRange(new Control[] { _rerun, _copy, _saveTxt, _saveJson, _sendSupport, close });
+            root.Controls.Add(actions, 0, 4);
             CancelButton = close;
             Controls.Add(root);
 
@@ -104,12 +124,14 @@ namespace DevProxyApp
             _copy.Enabled = false;
             _saveTxt.Enabled = false;
             _saveJson.Enabled = false;
+            _sendSupport.Enabled = false;
+            string target = Convert.ToString(_targetPicker.SelectedItem);
             _summary.Text = "Выполняется проверка этапов…";
             _steps.Items.Clear();
             _details.Clear();
             try
             {
-                var report = await Task.Run(_runner);
+                var report = await Task.Run(() => _runner(target));
                 if (IsDisposed || Disposing) return;
                 _lastReport = report;
                 foreach (var step in report.Steps)
@@ -124,6 +146,7 @@ namespace DevProxyApp
                 _copy.Enabled = true;
                 _saveTxt.Enabled = true;
                 _saveJson.Enabled = true;
+                _sendSupport.Enabled = true;
             }
             catch (Exception error)
             {
@@ -137,6 +160,29 @@ namespace DevProxyApp
             {
                 _running = false;
                 if (!IsDisposed && !Disposing) _rerun.Enabled = true;
+            }
+        }
+
+        private void OpenSupportWithConsent()
+        {
+            if (_lastReport == null) return;
+            var answer = MessageBox.Show(
+                this,
+                "Очищенный от секретов отчёт будет скопирован в буфер обмена, а затем откроется форма поддержки " + BugReports.Site + ".\r\n\r\n" +
+                "Автоматическая отправка НЕ выполняется — вы сами решаете, что отправить.\r\n\r\nПродолжить?",
+                "Добровольная отправка в поддержку",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Information);
+            if (answer != DialogResult.Yes) return;
+            try
+            {
+                Clipboard.SetText(BugReports.Clean(_lastReport.ToRedactedText()));
+                Process.Start(new ProcessStartInfo(BugReports.Site) { UseShellExecute = true });
+                _summary.Text = "Очищенный отчёт скопирован. Открыта страница поддержки.";
+            }
+            catch (Exception error)
+            {
+                MessageBox.Show(this, "Не удалось открыть страницу поддержки: " + error.GetType().Name, "Диагностика", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
@@ -192,14 +238,16 @@ namespace DevProxyApp
         private readonly Panel _chart;
         private readonly System.Windows.Forms.Timer _timer;
         private List<MonitoringWindowSnapshot> _snapshots = new List<MonitoringWindowSnapshot>();
+        private List<MonitoringTimeBucket> _series = new List<MonitoringTimeBucket>();
+        private bool _loaded;
 
         internal MonitoringDialog(LocalMonitoringHistory history, Func<LocalProxyBridge> bridgeProvider)
         {
             _history = history;
             _bridgeProvider = bridgeProvider;
             Text = "Локальный мониторинг и статистика";
-            ClientSize = new Size(760, 480);
-            MinimumSize = new Size(620, 380);
+            ClientSize = new Size(780, 500);
+            MinimumSize = new Size(640, 400);
             StartPosition = FormStartPosition.CenterParent;
             BackColor = FluentTheme.Background;
             ForeColor = FluentTheme.Text;
@@ -208,7 +256,7 @@ namespace DevProxyApp
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), ColumnCount = 1, RowCount = 4 };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 96));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 110));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
 
@@ -219,14 +267,14 @@ namespace DevProxyApp
             _windowPicker.SelectedIndex = 0;
             _windowPicker.SelectedIndexChanged += (s, e) => RenderView();
             top.Controls.Add(_windowPicker);
-            top.Controls.Add(new Label { Text = "   Данные хранятся только локально (без URL и секретов).", AutoSize = true, ForeColor = FluentTheme.Muted, Margin = new Padding(8, 6, 0, 0) });
+            top.Controls.Add(new Label { Text = "   Локальное хранение до 7 дней (без URL и секретов).", AutoSize = true, ForeColor = FluentTheme.Muted, Margin = new Padding(8, 6, 0, 0) });
             root.Controls.Add(top, 0, 0);
 
             _metrics = new Label
             {
                 Dock = DockStyle.Fill, Padding = new Padding(10),
                 BackColor = FluentTheme.Surface, ForeColor = FluentTheme.Text,
-                Font = new Font("Consolas", 10f)
+                Font = new Font("Consolas", 9.5f)
             };
             root.Controls.Add(_metrics, 0, 1);
 
@@ -244,6 +292,8 @@ namespace DevProxyApp
                 if (MessageBox.Show(this, "Очистить локальную историю мониторинга?", "Мониторинг", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                 {
                     _history.Clear();
+                    _history.ResetBaseline();
+                    _history.SaveToFile(LocalMonitoringHistory.DefaultStoragePath);
                     RefreshData();
                 }
             };
@@ -254,8 +304,34 @@ namespace DevProxyApp
 
             _timer = new System.Windows.Forms.Timer { Interval = 2000 };
             _timer.Tick += (s, e) => RefreshData();
-            Shown += (s, e) => { RefreshData(); _timer.Start(); };
-            FormClosed += (s, e) => { _timer.Stop(); _timer.Dispose(); };
+            Shown += (s, e) =>
+            {
+                if (!_loaded)
+                {
+                    _history.LoadFromFile(LocalMonitoringHistory.DefaultStoragePath);
+                    _history.ResetBaseline();
+                    _loaded = true;
+                }
+                RefreshData();
+                _timer.Start();
+            };
+            FormClosed += (s, e) =>
+            {
+                _timer.Stop();
+                _timer.Dispose();
+                _history.SaveToFile(LocalMonitoringHistory.DefaultStoragePath);
+            };
+        }
+
+        private string SelectedWindowLabel()
+        {
+            switch (_windowPicker.SelectedIndex)
+            {
+                case 1: return "1h";
+                case 2: return "24h";
+                case 3: return "7d";
+                default: return "15m";
+            }
         }
 
         private void RefreshData()
@@ -265,8 +341,19 @@ namespace DevProxyApp
             int active = bridge != null ? bridge.ActiveConnections : 0;
             long sent = bridge != null ? bridge.TotalSentBytes : 0;
             long recv = bridge != null ? bridge.TotalReceivedBytes : 0;
-            _history.Record(bridge != null && bridge.ServesSelectivePac, 0, sent, recv);
+            long totalConn = bridge != null ? bridge.TotalConnections : 0;
+            long tunnels = bridge != null ? bridge.EstablishedTunnels : 0;
+            bool running = bridge != null && bridge.ServesSelectivePac && bridge.BoundPort > 0;
+            long latencyMs = 0;
+            bool reachable = false;
+            if (running)
+            {
+                string err;
+                reachable = DiagnosticRunner.ProbeLoopbackPort(bridge.BoundPort, 150, out latencyMs, out err);
+            }
+            _history.RecordBridgeDelta(running && reachable, sent, recv, totalConn, tunnels, latencyMs);
             _snapshots = _history.Snapshots(active);
+            _series = _history.Series(SelectedWindowLabel(), 24);
             RenderView();
         }
 
@@ -278,15 +365,21 @@ namespace DevProxyApp
             var bridge = _bridgeProvider != null ? _bridgeProvider() : null;
             long totalConn = bridge != null ? bridge.TotalConnections : 0;
             long tunnels = bridge != null ? bridge.EstablishedTunnels : 0;
+            long curSent = bridge != null ? bridge.TotalSentBytes : 0;
+            long curRecv = bridge != null ? bridge.TotalReceivedBytes : 0;
             string rate = snap.SampleCount == 0 ? "—" : (snap.SuccessRate * 100.0).ToString("0.0") + "%";
+            string lat = snap.AverageLatencyMs <= 0 ? "—" : snap.AverageLatencyMs.ToString("0.0") + " мс (макс " + snap.MaxLatencyMs + " мс)";
+            string lastOk = string.IsNullOrEmpty(snap.LastSuccessUtc) ? "нет" : snap.LastSuccessUtc;
             _metrics.Text = string.Format(
-                "Активных сессий: {0}    Всего соединений: {1}    Туннелей: {2}\r\n" +
-                "Окно {3}: выборок {4}  ошибок {5}  успешность {6}\r\n" +
-                "Трафик (снимок): ↑ {7}  ↓ {8}",
+                "Активных сессий: {0}   Всего соединений: {1}   Туннелей: {2}\r\n" +
+                "Окно {3}: выборок {4}  ошибок {5}  успешность {6}  задержка: {7}\r\n" +
+                "Трафик (дельта за {3}): ↑ {8}  ↓ {9}   (всего с запуска: ↑ {10}  ↓ {11})\r\n" +
+                "Последняя успешная проверка: {12}",
                 snap.ActiveSessions, totalConn, tunnels,
-                snap.WindowLabel, snap.SampleCount, snap.ErrorCount, rate,
-                FormatBytes(bridge != null ? bridge.TotalSentBytes : 0),
-                FormatBytes(bridge != null ? bridge.TotalReceivedBytes : 0));
+                snap.WindowLabel, snap.SampleCount, snap.ErrorCount, rate, lat,
+                FormatBytes(snap.BytesSent), FormatBytes(snap.BytesReceived),
+                FormatBytes(curSent), FormatBytes(curRecv), lastOk);
+            _series = _history.Series(SelectedWindowLabel(), 24);
             _chart.Invalidate();
         }
 
@@ -294,28 +387,42 @@ namespace DevProxyApp
         {
             var g = e.Graphics;
             g.Clear(FluentTheme.Surface);
-            if (_snapshots.Count == 0) return;
+            if (_series == null || _series.Count == 0) return;
             int w = _chart.ClientSize.Width;
             int h = _chart.ClientSize.Height;
-            int pad = 28;
-            int count = _snapshots.Count;
-            int slotW = Math.Max(40, (w - pad * 2) / Math.Max(1, count));
+            int padX = 24;
+            int padTop = 28;
+            int padBottom = 26;
+            int plotH = Math.Max(20, h - padTop - padBottom);
+            int plotW = Math.Max(40, w - padX * 2);
+            int count = _series.Count;
+            float slotW = (float)plotW / count;
+            int barW = Math.Max(4, (int)slotW - 4);
+            int yBase = h - padBottom;
+
+            TextRenderer.DrawText(g, "История успешности и ошибок по интервалам (" + SelectedWindowLabel() + ")",
+                Font, new Rectangle(padX, 6, plotW, 18), FluentTheme.Muted, TextFormatFlags.Left);
+
+            using (var axisPen = new Pen(FluentTheme.Pick(0xd0d7de, 0x3b4252)))
+                g.DrawLine(axisPen, padX, yBase, padX + plotW, yBase);
+
             for (int i = 0; i < count; i++)
             {
-                var snap = _snapshots[i];
-                int barMaxH = Math.Max(20, h - pad * 2 - 20);
-                int okH = (int)(barMaxH * snap.SuccessRate);
-                int x = pad + i * slotW + 12;
-                int barW = Math.Max(18, slotW - 24);
-                int yBase = h - pad;
-                using (var bg = new SolidBrush(FluentTheme.Pick(0xe8ebf0, 0x2f3542)))
-                    g.FillRectangle(bg, x, yBase - barMaxH, barW, barMaxH);
-                using (var fg = new SolidBrush(snap.ErrorCount == 0 ? FluentTheme.Accent : Color.FromArgb(204, 130, 20)))
-                    g.FillRectangle(fg, x, yBase - okH, barW, okH);
-                TextRenderer.DrawText(g, snap.WindowLabel + " (" + (snap.SampleCount == 0 ? "—" : (snap.SuccessRate * 100).ToString("0") + "%") + ")",
-                    Font, new Rectangle(x - 10, yBase + 4, barW + 20, 20), FluentTheme.Text,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                var b = _series[i];
+                int x = padX + (int)(i * slotW) + 2;
+                using (var bg = new SolidBrush(FluentTheme.Pick(0xeef1f5, 0x2a2f3a)))
+                    g.FillRectangle(bg, x, yBase - plotH, barW, plotH);
+                if (b.SampleCount == 0) continue;
+                int okH = (int)(plotH * b.SuccessRate);
+                Color barColor = b.ErrorCount == 0 ? FluentTheme.Accent : (b.SuccessRate < 0.5 ? Color.FromArgb(196, 43, 28) : Color.FromArgb(204, 130, 20));
+                using (var fg = new SolidBrush(barColor))
+                    g.FillRectangle(fg, x, yBase - okH, barW, Math.Max(2, okH));
             }
+
+            string leftLabel = _series[0].StartUtc.ToLocalTime().ToString("HH:mm");
+            string rightLabel = _series[_series.Count - 1].EndUtc.ToLocalTime().ToString("HH:mm");
+            TextRenderer.DrawText(g, leftLabel, Font, new Rectangle(padX, yBase + 4, 70, 18), FluentTheme.Muted, TextFormatFlags.Left);
+            TextRenderer.DrawText(g, rightLabel, Font, new Rectangle(padX + plotW - 70, yBase + 4, 70, 18), FluentTheme.Muted, TextFormatFlags.Right);
         }
 
         private static string FormatBytes(long bytes)
@@ -409,9 +516,9 @@ namespace DevProxyApp
 
         internal ProfilesDialog()
         {
-            Text = "Профили подключения — импорт и экспорт";
-            ClientSize = new Size(720, 440);
-            MinimumSize = new Size(580, 340);
+            Text = "Профили подключения — управление, импорт и экспорт";
+            ClientSize = new Size(780, 460);
+            MinimumSize = new Size(640, 360);
             StartPosition = FormStartPosition.CenterParent;
             BackColor = FluentTheme.Background;
             ForeColor = FluentTheme.Text;
@@ -421,12 +528,12 @@ namespace DevProxyApp
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
 
             _status = new Label
             {
                 Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-                Text = "Экспорт автоматически исключает пароли, токены и ключи устройств Dagami."
+                Text = "Экспорт и QR-ссылка автоматически исключают пароли, токены и ключи устройств Dagami."
             };
             root.Controls.Add(_status, 0, 0);
 
@@ -435,19 +542,28 @@ namespace DevProxyApp
                 Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, GridLines = true,
                 BackColor = FluentTheme.Surface, ForeColor = FluentTheme.Text
             };
-            _list.Columns.Add("Название", 240);
-            _list.Columns.Add("Адрес (без пароля)", 420);
+            _list.Columns.Add("★", 34);
+            _list.Columns.Add("Цвет", 74);
+            _list.Columns.Add("Название", 220);
+            _list.Columns.Add("Адрес (без пароля)", 330);
+            _list.Columns.Add("DNS", 90);
             root.Controls.Add(_list, 0, 1);
 
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(0, 6, 0, 0) };
-            var dup = new Button { Text = "Дублировать", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
-            var exp = new Button { Text = "Экспорт JSON…", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
-            var imp = new Button { Text = "Импорт JSON…", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
-            var close = new Button { Text = "Закрыть", DialogResult = DialogResult.Cancel, AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(0, 6, 0, 0), WrapContents = true };
+            var add = new Button { Text = "Создать", AutoSize = true, Padding = new Padding(7, 2, 7, 2) };
+            var edit = new Button { Text = "Изменить", AutoSize = true, Padding = new Padding(7, 2, 7, 2) };
+            var dup = new Button { Text = "Дублировать", AutoSize = true, Padding = new Padding(7, 2, 7, 2) };
+            var qr = new Button { Text = "QR для Android…", AutoSize = true, Padding = new Padding(7, 2, 7, 2) };
+            var exp = new Button { Text = "Экспорт JSON…", AutoSize = true, Padding = new Padding(7, 2, 7, 2) };
+            var imp = new Button { Text = "Импорт JSON…", AutoSize = true, Padding = new Padding(7, 2, 7, 2) };
+            var close = new Button { Text = "Закрыть", DialogResult = DialogResult.Cancel, AutoSize = true, Padding = new Padding(7, 2, 7, 2) };
+            add.Click += (s, e) => EditProfile(null);
+            edit.Click += (s, e) => EditSelected();
             dup.Click += (s, e) => DuplicateSelected();
+            qr.Click += (s, e) => ShowQrLink();
             exp.Click += (s, e) => ExportProfiles();
             imp.Click += (s, e) => ImportProfiles();
-            actions.Controls.AddRange(new Control[] { dup, exp, imp, close });
+            actions.Controls.AddRange(new Control[] { add, edit, dup, qr, exp, imp, close });
             root.Controls.Add(actions, 0, 2);
             CancelButton = close;
             Controls.Add(root);
@@ -459,10 +575,92 @@ namespace DevProxyApp
             _list.Items.Clear();
             var cfg = ConfigManager.Instance;
             if (cfg == null || cfg.Profiles == null) return;
+            ProfileTransfer.LoadMetadata(cfg.Profiles);
             foreach (var p in cfg.Profiles)
             {
                 string display = ManagedAccess.IsProfile(p.Url) ? "[управляемый профиль — скрыт]" : Logger.Redact(p.Url ?? "");
-                _list.Items.Add(new ListViewItem(new[] { p.Name ?? "", display }) { Tag = p });
+                _list.Items.Add(new ListViewItem(new[]
+                {
+                    p.Favorite ? "★" : "",
+                    p.ColorTag ?? "",
+                    p.Name ?? "",
+                    display,
+                    p.DnsHost ?? ""
+                }) { Tag = p });
+            }
+        }
+
+        private void EditSelected()
+        {
+            if (_list.SelectedItems.Count == 0) return;
+            var src = _list.SelectedItems[0].Tag as ProxyProfileItem;
+            if (src == null || ManagedAccess.IsProfile(src.Url))
+            {
+                _status.Text = "Нельзя редактировать управляемый профиль устройства.";
+                return;
+            }
+            EditProfile(src);
+        }
+
+        private void EditProfile(ProxyProfileItem target)
+        {
+            using (var form = new Form
+            {
+                Text = target == null ? "Новый профиль" : "Редактирование профиля",
+                ClientSize = new Size(440, 240),
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = FluentTheme.Background,
+                ForeColor = FluentTheme.Text,
+                Font = Font
+            })
+            {
+                var nameBox = new TextBox { Left = 130, Top = 18, Width = 285, Text = target != null ? (target.Name ?? "") : "" };
+                var urlBox = new TextBox { Left = 130, Top = 52, Width = 285, Text = target != null ? (target.Url ?? "") : "http://127.0.0.1:8080" };
+                var colorBox = new ComboBox { Left = 130, Top = 86, Width = 140, DropDownStyle = ComboBoxStyle.DropDownList };
+                colorBox.Items.AddRange(new object[] { "", "blue", "green", "orange", "red", "purple", "gray" });
+                int cIdx = colorBox.Items.IndexOf(ProfileTransfer.NormalizeColorTag(target != null ? target.ColorTag : ""));
+                colorBox.SelectedIndex = cIdx >= 0 ? cIdx : 0;
+                var dnsBox = new TextBox { Left = 130, Top = 120, Width = 285, Text = target != null ? (target.DnsHost ?? "") : "" };
+                var favBox = new CheckBox { Left = 130, Top = 154, Width = 220, Text = "Избранный профиль", Checked = target != null && target.Favorite };
+                var ok = new Button { Text = "Сохранить", Left = 240, Top = 192, Width = 85, DialogResult = DialogResult.OK };
+                var cancel = new Button { Text = "Отмена", Left = 330, Top = 192, Width = 85, DialogResult = DialogResult.Cancel };
+                form.Controls.AddRange(new Control[]
+                {
+                    new Label { Left = 16, Top = 21, Width = 110, Text = "Название:" }, nameBox,
+                    new Label { Left = 16, Top = 55, Width = 110, Text = "URL прокси:" }, urlBox,
+                    new Label { Left = 16, Top = 89, Width = 110, Text = "Цветовая метка:" }, colorBox,
+                    new Label { Left = 16, Top = 123, Width = 110, Text = "DNS (опц.):" }, dnsBox,
+                    favBox, ok, cancel
+                });
+                form.AcceptButton = ok;
+                form.CancelButton = cancel;
+                if (form.ShowDialog(this) != DialogResult.OK) return;
+
+                string name = nameBox.Text.Trim();
+                string url = urlBox.Text.Trim();
+                Uri parsed;
+                if (string.IsNullOrEmpty(name) || !Uri.TryCreate(url, UriKind.Absolute, out parsed))
+                {
+                    MessageBox.Show(this, "Укажите название и корректный URL прокси.", "Профили", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                if (target == null)
+                {
+                    target = new ProxyProfileItem();
+                    ConfigManager.Instance.Profiles.Add(target);
+                }
+                target.Name = name;
+                target.Url = url;
+                target.ColorTag = ProfileTransfer.NormalizeColorTag(Convert.ToString(colorBox.SelectedItem));
+                target.Favorite = favBox.Checked;
+                target.DnsHost = dnsBox.Text.Trim();
+                ConfigManager.Instance.Save();
+                ProfileTransfer.SaveMetadata(ConfigManager.Instance.Profiles);
+                LoadProfiles();
+                _status.Text = "Профиль сохранён.";
             }
         }
 
@@ -475,10 +673,39 @@ namespace DevProxyApp
                 _status.Text = "Нельзя дублировать управляемый профиль устройства.";
                 return;
             }
-            ConfigManager.Instance.Profiles.Add(new ProxyProfileItem { Name = (src.Name ?? "Профиль") + " (копия)", Url = src.Url });
+            ConfigManager.Instance.Profiles.Add(new ProxyProfileItem
+            {
+                Name = (src.Name ?? "Профиль") + " (копия)",
+                Url = src.Url,
+                ColorTag = src.ColorTag,
+                Favorite = src.Favorite,
+                DnsHost = src.DnsHost
+            });
             ConfigManager.Instance.Save();
+            ProfileTransfer.SaveMetadata(ConfigManager.Instance.Profiles);
             LoadProfiles();
             _status.Text = "Копия профиля создана.";
+        }
+
+        private void ShowQrLink()
+        {
+            if (_list.SelectedItems.Count == 0) return;
+            var src = _list.SelectedItems[0].Tag as ProxyProfileItem;
+            string error;
+            string uri = ProfileTransfer.BuildQrTransferUri(src, out error);
+            if (!string.IsNullOrEmpty(error))
+            {
+                MessageBox.Show(this, error, "Перенос через QR-код", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            Clipboard.SetText(uri);
+            MessageBox.Show(
+                this,
+                "Безопасная ссылка для переноса профиля на Android (без паролей, токенов и device ID) скопирована в буфер обмена (" + uri.Length + " байт):\r\n\r\n" + uri,
+                "QR-перенос (без секретов)",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            _status.Text = "QR-ссылка без секретов скопирована.";
         }
 
         private void ExportProfiles()
@@ -534,10 +761,14 @@ namespace DevProxyApp
                         ConfigManager.Instance.Profiles.Add(new ProxyProfileItem
                         {
                             Name = string.IsNullOrWhiteSpace(p.Name) ? p.Host : p.Name,
-                            Url = p.Scheme + "://" + p.Host + ":" + p.Port
+                            Url = p.Scheme + "://" + p.Host + ":" + p.Port,
+                            ColorTag = p.ColorTag,
+                            Favorite = p.Favorite,
+                            DnsHost = p.DnsHost
                         });
                     }
                     ConfigManager.Instance.Save();
+                    ProfileTransfer.SaveMetadata(ConfigManager.Instance.Profiles);
                     LoadProfiles();
                     _status.Text = "Импортировано профилей: " + bundle.Profiles.Count;
                 }

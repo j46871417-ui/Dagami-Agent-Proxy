@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Text;
 using System.Web.Script.Serialization;
 
@@ -33,7 +34,7 @@ namespace DevProxyApp
         public string ToRedactedText()
         {
             var sb = new StringBuilder();
-            sb.AppendLine("Dagami Agent Proxy - Diagnostics (" + Target + ")");
+            sb.AppendLine("Dagami Agent Proxy - Diagnostics (" + Logger.Redact(Target ?? "") + ")");
             sb.AppendLine("Generated: " + GeneratedUtc);
             sb.AppendLine("Overall: " + OverallStatus);
             sb.AppendLine();
@@ -125,11 +126,46 @@ namespace DevProxyApp
                 return Ok("Профиль загружен корректно.", "mode=" + mode + " dns=" + (string.IsNullOrWhiteSpace(cfg.DnsHost) ? "system" : "configured"));
             });
 
+            RunStep(report, "Конфликтующие настройки окружения", delegate
+            {
+                var setVars = new List<string>();
+                foreach (var name in new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY" })
+                {
+                    string upper = Environment.GetEnvironmentVariable(name);
+                    string lower = Environment.GetEnvironmentVariable(name.ToLowerInvariant());
+                    if (!string.IsNullOrWhiteSpace(upper) && !string.IsNullOrWhiteSpace(lower) && upper != lower)
+                    {
+                        return Warning(
+                            "Обнаружено расхождение регистра переменной " + name + ".",
+                            name + " и " + name.ToLowerInvariant() + " заданы разными значениями (значения скрыты).",
+                            "Удалите конфликтующие глобальные переменные прокси.");
+                    }
+                    if (!string.IsNullOrWhiteSpace(upper)) setVars.Add(name);
+                    else if (!string.IsNullOrWhiteSpace(lower)) setVars.Add(name.ToLowerInvariant());
+                }
+                if (setVars.Count > 0)
+                    return Warning(
+                        "В окружении процесса заданы переменные прокси.",
+                        "variables=" + string.Join(",", setVars.ToArray()),
+                        "Убедитесь, что они не конфликтуют с выбранным профилем Dagami.");
+                return Ok("Конфликтующих переменных прокси не обнаружено.", "env-proxy=none");
+            });
+
             RunStep(report, "Локальный мост", delegate
             {
                 if (!bridgeRunning || bridgePort <= 0)
                     return Warning("Локальный мост сейчас не запущен.", "running=" + bridgeRunning + " port=" + bridgePort, "Запустите подключение с главной страницы.");
-                return Ok("Локальный мост слушает loopback-порт.", "127.0.0.1:" + bridgePort);
+                long probeMs;
+                string probeErr;
+                bool reachable = ProbeLoopbackPort(bridgePort, 250, out probeMs, out probeErr);
+                if (!reachable)
+                    return Error(
+                        "Локальный мост не принимает TCP-соединения.",
+                        "127.0.0.1:" + bridgePort + " error=" + probeErr,
+                        "Перезапустите подключение или проверьте антивирус/брандмауэр.");
+                return Ok(
+                    "Локальный мост слушает и принимает loopback-подключения.",
+                    "127.0.0.1:" + bridgePort + " tcpConnectMs=" + probeMs);
             });
 
             RunStep(report, "Результат последней операции", delegate
@@ -160,6 +196,46 @@ namespace DevProxyApp
                 if (step.Status == "warning" && report.OverallStatus == "ok") report.OverallStatus = "warning";
             }
             return report;
+        }
+
+        public static bool ProbeLoopbackPort(int port, int timeoutMs, out long elapsedMs, out string error)
+        {
+            elapsedMs = 0;
+            error = "";
+            if (port <= 0 || port > 65535)
+            {
+                error = "invalid-port";
+                return false;
+            }
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                using (var client = new TcpClient())
+                {
+                    var ar = client.BeginConnect("127.0.0.1", port, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(Math.Max(50, timeoutMs)))
+                    {
+                        error = "timeout";
+                        return false;
+                    }
+                    client.EndConnect(ar);
+                    sw.Stop();
+                    elapsedMs = sw.ElapsedMilliseconds;
+                    return true;
+                }
+            }
+            catch (SocketException ex)
+            {
+                sw.Stop();
+                error = ex.SocketErrorCode.ToString();
+                return false;
+            }
+            catch (Exception ex)
+            {
+                sw.Stop();
+                error = ex.GetType().Name;
+                return false;
+            }
         }
 
         private static void RunStep(DiagnosticReport report, string stage, Func<DiagnosticStep> action)

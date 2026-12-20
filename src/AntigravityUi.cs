@@ -17,7 +17,7 @@ namespace DevProxyApp
             int port = _bridgePort;
             bool running = _rescueBridge != null && _rescueBridge.ServesSelectivePac;
             string lastErr = _appFeedback != null ? _appFeedback.Text : "";
-            using (var dialog = new DiagnosticCenterDialog(() => DiagnosticRunner.Run(target, port, running, lastErr)))
+            using (var dialog = new DiagnosticCenterDialog(selected => DiagnosticRunner.Run(selected, port, running, lastErr), target))
                 ShowThemedDialog(dialog);
         }
 
