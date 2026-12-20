@@ -13,11 +13,11 @@
 | 4 | Расширение браузера и тесты | DONE | Коммит `7f05860`; `node --check` + 11/11 групп `browser_extension.mjs` PASS |
 | 5 | Go-клиент и `internal/managed` (P0/P1, конкурентность) | DONE | Коммит `14ad7f0`; `go vet`, `go test ./...`, `routing_only` PASS |
 | 6 | DNS и восстановление (`SystemDns.ps1`, `SystemDnsManager.cs`, `dns*.go`, `recovery.go`) | DONE | Коммит `2fb7a1e`; `SystemDnsChecks.ps1` обновлён на `93` домена (193/193 PASS через `&`) |
-| 7 | Рефакторинг Windows C# (`DevProxyApp.cs` декомпозиция, `async void`, `catch`, `IDisposable`) | DONE | Модули в `Core/`, `Configuration/`, `Proxy/`, `Dns/`, `Diagnostics/`, `Ui/`; в корне `src/` осталось 54 файла |
-| 8 | Единый декларативный реестр правил (`rules/catalog.json`) | DONE | `internal/rules` PASS (точный паритет 228/228 с PAC) + бенчмарки; рантайм-интеграция отложена |
+| 7 | Рефакторинг Windows C# (`DevProxyApp.cs` декомпозиция, `async void`, `catch`, `IDisposable`) | DONE | Модули в `Core/`, `Configuration/`, `Proxy/`, `Dns/`, `Diagnostics/`, `Ui/`, `Updates/`, `Recovery/`, `Security/`; в корне `src/` осталось 48 файлов |
+| 8 | Единый декларативный реестр правил (`rules/catalog.json`) | DONE | `internal/rules` PASS (паритет 228/228 с PAC, бенчмарки, проверка подписи Ed25519/SHA-256 и откат в `signed.go`) |
 | 9 | Центр диагностики, мониторинг, DNS-превью и профили | DONE | Подключены `ModernizationDialogs.cs`; исправлены дельты/латентность/график/персистентность мониторинга, выбор сервиса и добровольный переход в поддержку в диагностике, CRUD/цвет/избранное/QR-ссылка в профилях, строгий белый список схем в `ProfileTransfer.cs`; `ModernizationChecks` 40/40 PASS |
 | 10 | Android и `mobile/mobile.go` | DONE | Коммит `3775103`; `mobile` PASS (сборка APK/AAR не проверялась — нет Android SDK) |
-| 11 | Экспериментальное единое ядро (`internal/core/`) и `.NET 10` проект | DONE (ограничено SDK) | `internal/core` PASS + бенчмарки; исправлен рекурсивный glob `../../src/**/*.cs` в `Dagami.Net10.csproj` (сборка требует .NET 10 SDK) |
+| 11 | Экспериментальное единое ядро (`internal/core/`) и `.NET 10` проект | DONE (ограничено SDK) | `internal/core` PASS + бенчмарки; добавлен opt-in режим `dagami-cli core status|rules` и `DAGAMI_EXPERIMENTAL_CORE=1`; исправлен glob `../../src/**/*.cs` в `Dagami.Net10.csproj` (сборка требует .NET 10 SDK) |
 | 12 | Комплексная проверка, бенчмарки, `CHANGELOG.md`, обновление `bin/` | DONE | Все доступные сборки и 7 Windows native suites PASS; артефакты `bin/` пересобраны |
 
 ## Измеренные результаты производительности (Windows, AMD Ryzen 5 PRO 3500U)
@@ -41,5 +41,5 @@
 - `tests/native/SystemDnsChecks.ps1`: 193/193 PASS при вызове через `&`, но прямой вызов через `-File` в непривилегированной сессии PowerShell 5.1 упирается в `Get-DnsClientNrptRule`.
 - `android/`: сборка Gradle и `libs/dagami-mobile.aar` НЕ выполнялись (нет Android SDK/Gradle/`gomobile`).
 - `experimental/Dagami.Net10/`: сборка и бенчмарки .NET 10 LTS НЕ выполнялись (установлен только .NET 8 runtime, SDK отсутствует).
-- `rules/catalog.json` и `internal/core/`: пока не подключены к продакшен-коду клиентов (только собственные тесты и бенчмарки).
-- Оставшийся техдолг C# (`TECHNICAL_DEBT.md`): 54 файла в корне `src/`, 14 `async void`, 133 однострочных пустых `catch`, 158 строк >300 символов, двухуровневый UI (Простой / Расширенный режимы).
+- `rules/catalog.json` и `internal/core/`: Ed25519-подпись/откат (`internal/rules/signed.go`) и opt-in режим `dagami-cli core status|rules` (`DAGAMI_EXPERIMENTAL_CORE=1`) готовы; перевод основных маршрутов клиентов остаётся отдельным этапом.
+- Оставшийся техдолг C# (`TECHNICAL_DEBT.md`): 48 файлов в корне `src/`, 14 `async void`, 133 однострочных пустых `catch`, 158 строк >300 символов, двухуровневый UI (Простой / Расширенный режимы).

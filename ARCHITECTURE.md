@@ -4,7 +4,7 @@
 
 - **Windows GUI/CLI (`src/`, 67 `.cs`-файлов):** компилируется через .NET Framework 4.x `csc.exe` (`cmd/dagami-build/main.go`). Точка входа GUI — `DevProxyApp.Program`, CLI — `DevProxyApp.ConsoleProgram` (`/define:DAGAMI_CLI`).
   - Встроенные ресурсы: `src/SystemDns.ps1`, `assets/dagami-proxy-domains.txt`, иконки, `browser-extension/*`.
-  - Бывший монолит `src/DevProxyApp.cs` декомпозирован на модули в подкаталогах `Core/`, `Configuration/`, `Proxy/`, `Dns/`, `Diagnostics/` и `Ui/` (см. схему ниже). В корне `src/` остаются 54 файла для поэтапного переноса.
+  - Бывший монолит `src/DevProxyApp.cs` декомпозирован на модули в подкаталогах `Core/`, `Configuration/`, `Proxy/`, `Dns/`, `Diagnostics/`, `Ui/`, `Updates/`, `Recovery/` и `Security/` (см. схему ниже). В корне `src/` остаются 48 файлов для поэтапного переноса.
 - **Кроссплатформенный Go-клиент (`cmd/dagami`, `cmd/dagami-cli`, `internal/portable`, `internal/desktop`, `internal/managed`):** Go 1.23, `CGO_ENABLED=0`, нативные окна (AppKit/GTK/Win32 через `purego`).
 - **Мобильный клиент (`mobile/`, `android/`):** Go mobile bindings (`mobile/mobile.go`) + Android Java (`MainActivity`, `KeystoreSigner`).
 - **Расширение браузера (`browser-extension/`):** MV3 Service Worker, `route.js`, `popup.js`; `config.js` генерируется Windows-клиентом (`SelectiveProxyRules.cs`).
@@ -24,9 +24,12 @@ src/
   Dns/             DnsManager.cs
   Diagnostics/     DiagnosticRunner.cs, LocalMonitoringSummary.cs
   Ui/              MainForm.Core.cs, ModernizationDialogs.cs
+  Updates/         NativeUpdates.cs, UpdateInstaller.cs, UpdateUi.cs
+  Recovery/        RecoveryTool.cs
+  Security/        ManagedAccess.cs, ProxyAccess.cs
 ```
 
-Оставшиеся 54 файла сохраняют пути в корне `src/` для минимизации рисков и диффа, с последующим постепенным переносом в подпапки (`Networking/`, `Applications/`, `Recovery/`, `Updates/`, `Security/`, `Platform/`, `Cli/`).
+Оставшиеся 48 файлов сохраняют пути в корне `src/` для минимизации рисков и диффа, с последующим постепенным переносом в подпапки (`Networking/`, `Applications/`, `Platform/`, `Cli/`).
 
 ## Целевое ядро Go (`internal/core/` — экспериментальный слой)
 
