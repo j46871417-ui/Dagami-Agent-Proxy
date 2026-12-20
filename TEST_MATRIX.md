@@ -11,12 +11,12 @@
 ### 2. Расширенные интеграционные проверки (Windows + локальные стенды)
 - `go run ./cmd/dagami-build -test -source -windows-native -native-checks -cli-checks`
 - `SecurityReviewChecks` (168 проверок лимитов туннелей, auth, framing, lifecycle)
-- `LocalUiChecks` (1252 проверки UI, страниц, размеров)
+- `LocalUiChecks` (1254 проверки UI, страниц, размеров)
 - `ConnectionRecoveryChecks` (104 проверки миграции, сохранения конфига, ownership)
 - `SystemDnsUiChecks` (64 проверки валидации DNS и UI без изменения реального DNS)
 - `AntigravityPatchChecks` (67 проверок патчинга и отката)
 - `ManagedAccessChecks` + `TestWindowsProofInteroperability`
-- `ModernizationChecks` (дельты/временные ряды/персистентность мониторинга, санитизация и QR-перенос профилей, диагностика и редакция секретов)
+- `ModernizationChecks` (53 проверки: дельты/временные ряды/персистентность мониторинга, санитизация и QR-перенос профилей, диагностика и редакция секретов, `ConfigManager.ParseJsonConfig`, `UiModePreference`)
 - `checkConsole` (подсистема console, коды возврата, меню)
 - Тесты гонок дубликатов SQLite и производительности (100 / 1000 / 5000 отчётов)
 
