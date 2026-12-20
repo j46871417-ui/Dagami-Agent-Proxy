@@ -583,7 +583,7 @@ func checkWindows(exe, dir string) error {
 	if e := copyFile(exe, lib, 0755); e != nil {
 		return e
 	}
-	for _, name := range []string{"SecurityReviewChecks", "LocalUiChecks", "ConnectionRecoveryChecks", "SystemDnsUiChecks", "AntigravityPatchChecks", "ManagedAccessChecks"} {
+	for _, name := range []string{"SecurityReviewChecks", "LocalUiChecks", "ConnectionRecoveryChecks", "SystemDnsUiChecks", "AntigravityPatchChecks", "ManagedAccessChecks", "ModernizationChecks"} {
 		out := filepath.Join(dir, name+".exe")
 		args := []string{"/nologo", "/target:exe", "/out:" + out, "/reference:" + lib}
 		for _, r := range references {
