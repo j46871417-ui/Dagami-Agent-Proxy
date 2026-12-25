@@ -2,33 +2,66 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <title>Прокси Dagami</title>
-  <style>
-    :root { color-scheme: light dark; }
-    body { font: 14px/1.5 system-ui, sans-serif; width: 288px; margin: 16px; }
-    h1 { font-size: 18px; margin: 0 0 12px; }
-    .toggle { display: flex; align-items: center; gap: 10px; font-weight: 600; }
-    #toggle { width: 18px; height: 18px; margin: 0; accent-color: #6856cf; }
-    p, details { margin: 12px 0 0; }
-    summary { cursor: pointer; }
-    input[type=number] { width: 6em; margin-top: 8px; }
-    :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dagami Proxy</title>
+  <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <h1>Прокси Dagami</h1>
-  <label class="toggle">
-    <input id="toggle" type="checkbox" role="switch" aria-describedby="status fallback" disabled>
-    Использовать прокси Dagami
-  </label>
-  <p id="status" role="status">Читаем настройки браузера…</p>
-  <p id="fallback">Если маршрут перестал работать, монитор отключит расширение и вернёт обычные настройки браузера. Выключить его вручную можно в любой момент.</p>
-  <details>
-    <summary>Параметры моста</summary>
-    <label>Локальный порт <input id="port" type="number" min="1" max="65535" required disabled></label>
-  </details>
+  <header>
+    <img src="icon-48.png" alt="" width="40" height="40">
+    <div><h1>Dagami Proxy</h1><p>Прокси для ИИ-сервисов</p></div>
+  </header>
+  <nav class="tabs" aria-label="Разделы">
+    <button id="proxy-tab" type="button" class="tab selected" aria-controls="proxy-panel" aria-pressed="true">Прокси</button>
+    <button id="sites-tab" type="button" class="tab" aria-controls="sites-panel" aria-pressed="false">Региональные настройки</button>
+  </nav>
+  <main>
+    <div id="proxy-panel">
+    <section class="connection" aria-labelledby="connection-title">
+      <div class="connection-top">
+        <div><h2 id="connection-title">Подключение</h2><span id="state" class="state" data-kind="pending">Проверяем…</span></div>
+        <label class="switch" title="Включить выборочный прокси">
+          <input id="toggle" type="checkbox" role="switch" aria-label="Использовать прокси Dagami" aria-describedby="status fallback" disabled>
+          <span class="track" aria-hidden="true"></span>
+        </label>
+      </div>
+      <p id="status" role="status" aria-live="polite">Читаем настройки браузера…</p>
+      <div class="diagnostic"><span>Последняя проверка</span><strong id="last-check">—</strong><span>Текущая вкладка</span><strong id="tab-route">—</strong></div>
+      <button id="refresh" type="button" class="secondary" disabled>Проверить соединение</button>
+    </section>
+    <section class="route">
+      <h2>Локальный мост</h2>
+      <label for="port">Порт подключения</label>
+      <div class="endpoint"><span>127.0.0.1:</span><input id="port" type="number" min="1" max="65535" step="1" required disabled></div>
+      <p class="hint">Запустите «Мост браузера» в Dagami. Проверка соединения автоматически найдёт его порт. При выключенном прокси действуют обычные настройки браузера.</p>
+    </section>
+    <details class="route routing-options">
+      <summary>Маршрутизация</summary>
+      <label class="option"><input type="checkbox" id="full-mode">Весь браузер через мост</label>
+      <label class="option"><input type="checkbox" id="strict-mode">Защита от прямого выхода (Kill Switch)</label>
+      <label class="option"><input type="checkbox" id="reconnect">Автовосстановление соединения</label>
+      <p id="fallback" class="hint">При сбое обычный режим освобождает прокси. Защита оставляет выбранный маршрут без прямого резерва.</p>
+    </details>
+    </div>
+    <div id="sites-panel" hidden>
+      <section class="route site-section">
+        <h2>Региональные исправления</h2>
+        <p class="hint">Локально корректируют интерфейс и региональные проверки сайта. Работают независимо от моста.</p>
+        <label class="option site-option"><input id="unlock-flow" type="checkbox">Google Flow</label>
+        <label class="option site-option"><input id="unlock-flowmusic" type="checkbox">Flow Music</label>
+        <label class="option site-option"><input id="unlock-aistudio" type="checkbox">Google AI Studio</label>
+        <p id="site-status" role="status" aria-live="polite" class="hint">Загрузка настроек…</p>
+        <button id="site-reload" class="secondary site-action" type="button" disabled>Обновить текущую вкладку</button>
+        <button id="site-open" class="secondary site-action" type="button">Открыть Google Flow</button>
+        <p class="hint">Предоставьте доступ выбранному сайту. Изменения вступают в силу после обновления страницы. Ответы серверов и доступность модели проверяются самим сервисом.</p>
+      </section>
+    </div>
+  </main>
+  <footer><a href="https://github.com/j46871417-ui/Dagami-Agent-Proxy/releases" target="_blank" rel="noopener noreferrer">Скачать Dagami</a><a href="https://github.com/j46871417-ui/Dagami-Agent-Proxy" target="_blank" rel="noopener noreferrer">О проекте</a></footer>
   <script src="config.js"></script>
   <script src="route.js"></script>
+  <script src="unlock-sites.js"></script>
   <script src="popup.js"></script>
+  <script src="popup-sites.js"></script>
 </body>
 </html>

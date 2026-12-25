@@ -1,10 +1,13 @@
 {
   "manifest_version": 3,
-  "name": "Прокси Dagami",
-  "version": "0.3.0",
-  "description": "Выборочный прокси браузера через локальный мост Dagami.",
-  "permissions": ["proxy", "storage", "alarms"],
-  "host_permissions": ["http://127.0.0.1/*"],
+  "name": "Dagami Proxy",
+  "version": "0.5.7",
+  "minimum_chrome_version": "111",
+  "description": "Прокси через Dagami, защита соединения и опциональные региональные исправления для AI-сервисов.",
+  "icons": {"16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png"},
+  "permissions": ["proxy", "storage", "alarms", "activeTab", "scripting"],
+  "host_permissions": ["http://127.0.0.1/*", "https://flow.google.com/*"],
+  "optional_host_permissions": ["https://flowmusic.app/*", "https://www.flowmusic.app/*", "https://aistudio.google.com/*"],
   "background": {"service_worker": "background.js"},
-  "action": {"default_popup": "popup.html"}
+  "action": {"default_title": "Dagami Proxy", "default_icon": {"16": "icon-16.png", "32": "icon-32.png"}, "default_popup": "popup.html"}
 }

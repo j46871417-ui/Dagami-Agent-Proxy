@@ -228,6 +228,15 @@ namespace DevProxyApp
             RefreshNativeTargets();
             StartUpdateChecks();
             if (_bridgePort == 0) StartRescueBridge();
+            System.Threading.Tasks.Task.Run(() => {
+                try {
+                    int p = _bridgePort > 0 ? _bridgePort : 53200;
+                    var updated = BrowserExtensionManager.AutoUpdateInstalled(p, false);
+                    foreach (var note in updated) Logger.Log("[Extension] " + note);
+                } catch (Exception ex) {
+                    Logger.Trace("[Extension] Auto-update: " + ex.Message);
+                }
+            });
             UpdateNativeStatus();
         }
 

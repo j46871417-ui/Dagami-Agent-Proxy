@@ -146,7 +146,8 @@ namespace DevProxyApp {
    _replaceAutoDns=AddNativeButton(manualActions,"Сменить DNS",()=>RetryAutomaticRoute(true));
    _replaceAutoDns.Name="ReplaceAutomaticDnsButton";
    _replaceAutoDns.Visible=false;
-    AddNativeButton(manualActions,"Установить расширение",PrepareBrowserExtension);
+   AddNativeButton(manualActions,"Подключить private.dagami.best",ConnectPrivateDagamiDirect).Name="PrivateDagamiDirectButton";
+   AddNativeButton(manualActions,"Установить расширение",PrepareBrowserExtension);
    var modes=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true,Margin=Padding.Empty};
    _ownProxyMode=new RadioButton{Text="Свой / прямой",AutoSize=true,ForeColor=FluentTheme.Text};
    _keyProxyMode=new RadioButton{Text="По ключу Dagami",AutoSize=true,ForeColor=FluentTheme.Text};
@@ -263,66 +264,273 @@ namespace DevProxyApp {
   }
   void PrepareBrowserExtension() {
    try {
-    string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "DagamiAgentProxy","browser-extension");
     int port = _bridgePort > 0 ? _bridgePort : 53200;
-    SelectiveProxyRules.ExportBrowserExtension(directory,port);
-    string instructions =
-     "1. Откройте страницу расширений. Для Chrome, Edge и Brave её можно открыть кнопкой ниже.\r\n"+
-     "2. Включите «Режим разработчика». При первой установке нажмите «Загрузить распакованное расширение» и вставьте путь к папке. Если расширение уже установлено, перезагрузите его кнопкой ↻ на карточке.\r\n"+
-     "3. Откройте «Прокси Dagami» и включите переключатель. Локальный порт подставлен автоматически.\r\n\r\n"+
-     "Папка расширения\r\n"+directory;
-    using(var dialog=new Form{Text="Установка расширения Dagami",ClientSize=new Size(640,275),
-        StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,
-        FormBorderStyle=FormBorderStyle.FixedDialog,ShowInTaskbar=false,Padding=new Padding(12)}) {
-     var text=new TextBox{Text=instructions,Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,
-        ScrollBars=ScrollBars.Vertical,AccessibleName="Инструкция по установке расширения"};
-     var browsers=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=145,AccessibleName="Браузер для установки расширения"};
-     var browserTargets=new List<Tuple<string,string>>();
-     foreach(string path in NativeLogin.InstalledBrowsers()) {
-      string exe=Path.GetFileName(path).ToLowerInvariant();
-      if(exe=="chrome.exe"){browsers.Items.Add("Google Chrome");browserTargets.Add(Tuple.Create(path,"chrome://extensions/"));}
-      else if(exe=="msedge.exe"){browsers.Items.Add("Microsoft Edge");browserTargets.Add(Tuple.Create(path,"edge://extensions/"));}
-      else if(exe=="brave.exe"){browsers.Items.Add("Brave");browserTargets.Add(Tuple.Create(path,"brave://extensions/"));}
-     }
-     var open=new FluentButton{Text="Открыть расширения и скопировать путь",AutoSize=true,Enabled=browserTargets.Count>0};
-     if(browserTargets.Count>0)browsers.SelectedIndex=0;
-     open.Click+=(sender,args)=>{
-      if(browsers.SelectedIndex<0)return;
-      var browser=browserTargets[browsers.SelectedIndex];
-      try {
-       System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(browser.Item1,browser.Item2){UseShellExecute=false});
-       Clipboard.SetText(directory);
-      } catch(Exception error) { MessageBox.Show(dialog,error.Message,"Открыть расширения",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
+    BrowserExtensionManager.ExtractFiles(BrowserExtensionManager.ExtensionDir, port, true);
+    try { BrowserExtensionManager.ExtractFiles(BrowserExtensionManager.LegacyExtensionDir, port, false); } catch (IOException) { }
+    string directory = BrowserExtensionManager.ExtensionDir;
+
+    var detected = BrowserExtensionManager.DetectBrowsers();
+    string baseInstructions =
+     "Расширение Dagami Proxy v" + BrowserExtensionManager.Version + " готово.\r\n" +
+     "1. Выберите нужный браузер в списке ниже.\r\n" +
+     "2. Нажмите «Установить / обновить в выбранный» — изменение коснётся ТОЛЬКО этого браузера (без перезаписи остальных).\r\n" +
+     "3. Полностью перезапустите выбранный браузер.\r\n" +
+     "Для Opera / Opera GX или ручной установки откройте страницу расширений, включите «Режим разработчика», нажмите «Загрузить распакованное» и выберите папку ниже.\r\n\r\n" +
+     "Папка расширения:\r\n" + directory;
+
+    using (var dialog = new Form {
+     Text = "Расширение Dagami Proxy " + BrowserExtensionManager.Version,
+     ClientSize = new Size(680, 360),
+     StartPosition = FormStartPosition.CenterParent,
+     MinimizeBox = false,
+     MaximizeBox = false,
+     FormBorderStyle = FormBorderStyle.FixedDialog,
+     ShowInTaskbar = false,
+     Padding = new Padding(12)
+    }) {
+     var text = new TextBox {
+      Text = baseInstructions,
+      Multiline = true,
+      ReadOnly = true,
+      Dock = DockStyle.Fill,
+      ScrollBars = ScrollBars.Vertical,
+      AccessibleName = "Статус и инструкция по установке расширения"
      };
-     var shortcuts=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=40,WrapContents=false};
-     shortcuts.Controls.Add(browsers);
-     shortcuts.Controls.Add(open);
-     shortcuts.Visible=browserTargets.Count>0;
-     var buttons=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=44,FlowDirection=FlowDirection.RightToLeft,
-        WrapContents=false,Padding=new Padding(0,8,0,0)};
-     var close=new Button{Text="Закрыть",AutoSize=true,DialogResult=DialogResult.Cancel};
+     var browsers = new ComboBox {
+      DropDownStyle = ComboBoxStyle.DropDownList,
+      Width = 320,
+      AccessibleName = "Браузер для установки или обновления расширения"
+     };
+     Action refreshList = () => {
+      int prev = browsers.SelectedIndex;
+      browsers.Items.Clear();
+      foreach (var b in detected) browsers.Items.Add(b);
+      if (detected.Count > 0) browsers.SelectedIndex = prev >= 0 && prev < detected.Count ? prev : 0;
+     };
+     refreshList();
+
+     var autoUpdateChk = new CheckBox {
+      Text = "Автоматически обновлять уже установленное расширение при запуске Dagami",
+      AutoSize = true,
+      Checked = BrowserExtensionManager.AutoUpdateEnabled,
+      Dock = DockStyle.Bottom,
+      Padding = new Padding(0, 6, 0, 4)
+     };
+     autoUpdateChk.CheckedChanged += (s, a) => { BrowserExtensionManager.AutoUpdateEnabled = autoUpdateChk.Checked; };
+
+     var browserRow = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 40, WrapContents = false, Padding = new Padding(0, 4, 0, 0) };
+     var installBtn = new FluentButton { Text = "Установить / обновить в выбранный", AutoSize = true, Primary = true, Enabled = detected.Count > 0 };
+     var uninstallBtn = new Button { Text = "Удалить из выбранного", AutoSize = true, Enabled = detected.Count > 0 };
+     var updateAllBtn = new Button { Text = "Обновить установленные", AutoSize = true, Enabled = detected.Count > 0 };
+     installBtn.Click += (s, a) => {
+      if (browsers.SelectedIndex < 0) return;
+      var target = detected[browsers.SelectedIndex];
+      try {
+       string msg = BrowserExtensionManager.InstallOrUpdateBrowser(target, port);
+       try { Clipboard.SetText(directory); } catch (System.Runtime.InteropServices.ExternalException) { }
+       refreshList();
+       text.Text = msg + "\r\n\r\n" + baseInstructions;
+       _connectionFeedback.Text = msg;
+      } catch (Exception ex) {
+       MessageBox.Show(dialog, ex.Message, "Установка расширения", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+      }
+     };
+     uninstallBtn.Click += (s, a) => {
+      if (browsers.SelectedIndex < 0) return;
+      var target = detected[browsers.SelectedIndex];
+      try {
+       string msg = BrowserExtensionManager.UninstallFromBrowser(target);
+       refreshList();
+       text.Text = msg + "\r\n\r\n" + baseInstructions;
+       _connectionFeedback.Text = msg;
+      } catch (Exception ex) {
+       MessageBox.Show(dialog, ex.Message, "Удаление расширения", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+      }
+     };
+     updateAllBtn.Click += (s, a) => {
+      var notes = BrowserExtensionManager.AutoUpdateInstalled(port, true);
+      detected = BrowserExtensionManager.DetectBrowsers();
+      refreshList();
+      string msg = notes.Count > 0
+       ? string.Join("\r\n", notes)
+       : "Все браузеры, где расширение уже зарегистрировано, уже на версии " + BrowserExtensionManager.Version + ".";
+      text.Text = msg + "\r\n\r\n" + baseInstructions;
+      _connectionFeedback.Text = msg;
+     };
+     browserRow.Controls.Add(browsers);
+     browserRow.Controls.Add(installBtn);
+
+     var actionRow = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 40, WrapContents = false };
+     var openBtn = new Button { Text = "Открыть страницу расширений", AutoSize = true, Enabled = detected.Count > 0 };
+     openBtn.Click += (s, a) => {
+      if (browsers.SelectedIndex < 0) return;
+      var target = detected[browsers.SelectedIndex];
+      try {
+       System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target.ExePath, target.ExtensionsPage) { UseShellExecute = false });
+       try { Clipboard.SetText(directory); } catch (System.Runtime.InteropServices.ExternalException) { }
+      } catch (Exception ex) {
+       MessageBox.Show(dialog, ex.Message, "Открыть расширения", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+      }
+     };
+     actionRow.Controls.Add(openBtn);
+     actionRow.Controls.Add(uninstallBtn);
+     actionRow.Controls.Add(updateAllBtn);
+
+     var buttons = new FlowLayoutPanel {
+      Dock = DockStyle.Bottom, Height = 44,
+      FlowDirection = FlowDirection.RightToLeft,
+      WrapContents = false, Padding = new Padding(0, 8, 0, 0)
+     };
+     var close = new Button { Text = "Закрыть", AutoSize = true, DialogResult = DialogResult.Cancel };
      buttons.Controls.Add(close);
-     Action<string,string> addCopy=(label,value)=>{
-      var button=new Button{Text=label,AutoSize=true};
-      button.Click+=(sender,args)=>{
-       try {Clipboard.SetText(value);}
-       catch(System.Runtime.InteropServices.ExternalException) {
-        MessageBox.Show(dialog,"Буфер обмена занят. Попробуйте ещё раз.","Копирование",MessageBoxButtons.OK,MessageBoxIcon.Information);
+     Action<string, string> addCopy = (label, value) => {
+      var button = new Button { Text = label, AutoSize = true };
+      button.Click += (s, a) => {
+       try { Clipboard.SetText(value); }
+       catch (System.Runtime.InteropServices.ExternalException) {
+        MessageBox.Show(dialog, "Буфер обмена занят. Попробуйте ещё раз.", "Копирование", MessageBoxButtons.OK, MessageBoxIcon.Information);
        }
       };
       buttons.Controls.Add(button);
      };
-     addCopy("Копировать инструкцию",instructions);
-     addCopy("Копировать путь",directory);
+     addCopy("Копировать инструкцию", baseInstructions);
+     addCopy("Копировать путь", directory);
+
      dialog.Controls.Add(text);
-     dialog.Controls.Add(shortcuts);
+     dialog.Controls.Add(browserRow);
+     dialog.Controls.Add(actionRow);
+     dialog.Controls.Add(autoUpdateChk);
      dialog.Controls.Add(buttons);
-     dialog.CancelButton=close;
+     dialog.CancelButton = close;
      ShowThemedDialog(dialog);
     }
-   } catch(Exception error) {
-    _connectionFeedback.Text = "Не удалось подготовить расширение. "+error.Message;
+   } catch (Exception error) {
+    _connectionFeedback.Text = "Не удалось подготовить расширение. " + error.Message;
+   }
+  }
+
+  void ConnectPrivateDagamiDirect() {
+   if (_preview || _nativeBusy || _routeChangeInProgress || _updatePreparing) return;
+   var saved = PrivateDagamiAccess.Load();
+   using (var dialog = new Form {
+    Text = "Подключение private.dagami.best",
+    ClientSize = new Size(560, 290),
+    StartPosition = FormStartPosition.CenterParent,
+    MinimizeBox = false, MaximizeBox = false,
+    FormBorderStyle = FormBorderStyle.FixedDialog,
+    ShowInTaskbar = false, Padding = new Padding(16)
+   }) {
+    var info = new Label {
+     Dock = DockStyle.Top, Height = 48,
+     Text = "Вставьте код доступа (кабинет private.dagami.best) или готовую персональную DoH-ссылку.\r\nПрокси и DNS будут получены автоматически и подключены напрямую (без автоподбора)."
+    };
+    var input = new TextBox {
+     Dock = DockStyle.Top, MaxLength = 2048,
+     UseSystemPasswordChar = true,
+     AccessibleName = "Код или DoH-ссылка private.dagami.best",
+     Text = saved != null ? (!string.IsNullOrEmpty(saved.CabinetCode) ? saved.CabinetCode : (saved.DohUrl ?? "")) : ""
+    };
+    var showChk = new CheckBox {
+     Text = "Показать введённое значение", AutoSize = true, Dock = DockStyle.Top
+    };
+    showChk.CheckedChanged += (s, a) => { input.UseSystemPasswordChar = !showChk.Checked; };
+
+    var status = new TextBox {
+     Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None,
+     ScrollBars = ScrollBars.Vertical,
+     Text = saved != null
+      ? "Сохранено ранее:\r\nDNS: " + PrivateDagamiAccess.Mask(saved.DohUrl) +
+        (string.IsNullOrEmpty(saved.ProxyUrl) ? "\r\nПрокси: не задан (работа через Smart DNS)" : "\r\nПрокси: " + PrivateDagamiAccess.Mask(saved.ProxyUrl))
+      : "Адрес ещё не сохранён."
+    };
+
+    var row = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, WrapContents = false, Padding = new Padding(0, 8, 0, 0) };
+    var connectBtn = new FluentButton { Text = "Получить и подключить", AutoSize = true, Primary = true };
+    var openSiteBtn = new Button { Text = "Открыть кабинет", AutoSize = true };
+    var clearBtn = new Button { Text = "Очистить", AutoSize = true, Enabled = saved != null };
+    var closeBtn = new Button { Text = "Закрыть", AutoSize = true, DialogResult = DialogResult.Cancel };
+    row.Controls.AddRange(new Control[] { connectBtn, openSiteBtn, clearBtn, closeBtn });
+
+    openSiteBtn.Click += (s, a) => {
+     try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(PrivateDagamiAccess.BaseUrl) { UseShellExecute = true }); }
+     catch (Exception ex) { status.Text = "Не удалось открыть браузер: " + ex.Message; }
+    };
+    clearBtn.Click += (s, a) => {
+     PrivateDagamiAccess.Clear();
+     input.Text = "";
+     clearBtn.Enabled = false;
+     status.Text = "Сохранённые данные private.dagami.best удалены.";
+    };
+    connectBtn.Click += async (s, a) => {
+     string val = input.Text.Trim();
+     if (val.Length == 0) {
+      status.Text = "Введите код или DoH-ссылку с https://private.dagami.best/.";
+      input.Focus();
+      return;
+     }
+     connectBtn.Enabled = input.Enabled = clearBtn.Enabled = false;
+     status.Text = "Запрашиваем настройки с private.dagami.best…";
+     try {
+      var res = await System.Threading.Tasks.Task.Run(() => PrivateDagamiAccess.Connect(val, false));
+      if (dialog.IsDisposed || dialog.Disposing) return;
+      if (!res.Ok) {
+       status.Text = res.Status;
+       return;
+      }
+      if (!EnsureSessionsStoppedForRouteChange()) {
+       status.Text = "Остановите активные сессии и повторите подключение.";
+       return;
+      }
+      PrivateDagamiAccess.ApplyToConfig(res.DohUrl, res.ProxyUrl);
+      if (_dnsBox != null && !string.IsNullOrEmpty(res.DohUrl)) _dnsBox.Text = res.DohUrl;
+      if (_dnsEnabled != null && !string.IsNullOrEmpty(res.DohUrl)) _dnsEnabled.Checked = true;
+      if (_proxyBox != null && !string.IsNullOrEmpty(res.ProxyUrl)) _proxyBox.Text = res.ProxyUrl;
+      SyncProxyModeSelection();
+      UpdateNativeStatus();
+      string appliedMsg = res.Status + "\r\nDNS: " + PrivateDagamiAccess.Mask(res.DohUrl) +
+       (string.IsNullOrEmpty(res.ProxyUrl) ? "" : "\r\nПрокси: " + PrivateDagamiAccess.Mask(res.ProxyUrl));
+      _connectionFeedback.Text = appliedMsg;
+      status.Text = appliedMsg;
+      // Directly start the local bridge WITH the pulled DoH URL and proxy (do not let EnableSelectedWindowsRoute wipe UseDagamiDns!).
+      string targetProxy = !string.IsNullOrEmpty(res.ProxyUrl) ? res.ProxyUrl : "direct";
+      bool useWinProxy = !ApplicationRuntime.IsDirectProxyValue(targetProxy);
+      bool hasDoh = !string.IsNullOrEmpty(res.DohUrl);
+      LocalProxyBridge candidate = new LocalProxyBridge();
+      try {
+       if (!candidate.StartProfile(0, targetProxy, hasDoh ? res.DohUrl : null, hasDoh))
+        throw new IOException("Не удалось запустить локальный мост для private.dagami.best.");
+       if (useWinProxy) WindowsSelectiveProxy.Enable(candidate.BoundPort);
+       var previous = _rescueBridge;
+       _rescueBridge = candidate;
+       _bridgePort = candidate.BoundPort;
+       _rescueAiRoute = new AiRoute(PrivateDagamiAccess.ProfileName, targetProxy, hasDoh ? res.DohUrl : null, false);
+       candidate = null;
+       if (previous != null) previous.Dispose();
+       SyncRouteCheckboxes();
+       RefreshRuntimeReserve();
+      } catch (Exception routeErr) {
+       _connectionFeedback.Text = appliedMsg + "\r\nПримечание при запуске моста: " + routeErr.Message;
+      } finally {
+       if (candidate != null) candidate.Dispose();
+      }
+      dialog.DialogResult = DialogResult.OK;
+      dialog.Close();
+     } finally {
+      if (!dialog.IsDisposed && !dialog.Disposing) {
+       connectBtn.Enabled = input.Enabled = true;
+       clearBtn.Enabled = PrivateDagamiAccess.HasSaved();
+      }
+     }
+    };
+
+    dialog.Controls.Add(status);
+    dialog.Controls.Add(showChk);
+    dialog.Controls.Add(input);
+    dialog.Controls.Add(info);
+    dialog.Controls.Add(row);
+    dialog.AcceptButton = connectBtn;
+    dialog.CancelButton = closeBtn;
+    ShowThemedDialog(dialog);
    }
   }
 

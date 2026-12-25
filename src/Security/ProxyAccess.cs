@@ -12,12 +12,18 @@ namespace DevProxyApp {
     public static class ProxyAccess {
         public const string BotUrl = ManagedAccess.BotKeyLink;
         public static bool Connect(string key, out string error) {
-            if (!ManagedAccess.IsAccessCode((key ?? "").Trim())) {
-                error = "Нужен ключ прокси DAGAMI1- из /key. Приложение работает без ключа.";
-                return false;
+            string trimmed = (key ?? "").Trim();
+            if (ManagedAccess.IsAccessCode(trimmed)) {
+                try { ConnectDevice(ManagedAccess.Redeem(trimmed)); error = null; return true; }
+                catch (Exception failure) { error = failure.Message; return false; }
             }
-            try { ConnectDevice(ManagedAccess.Redeem(key.Trim())); error = null; return true; }
-            catch (Exception failure) { error = failure.Message; return false; }
+            if (PrivateDagamiAccess.IsPrivateBestInput(trimmed)) {
+                var res = PrivateDagamiAccess.Connect(trimmed, true);
+                error = res.Ok ? null : res.Status;
+                return res.Ok;
+            }
+            error = "Введите ключ DAGAMI1- из /key, код или DoH-ссылку с https://private.dagami.best/.";
+            return false;
         }
         internal static void ConnectDevice(ManagedAccess device) {
             if (device == null) throw new ArgumentNullException("device");
@@ -83,7 +89,7 @@ namespace DevProxyApp {
                 Size = new Size(456, 42),
                 Font = new Font("Segoe UI", 9.5f),
                 ForeColor = FluentTheme.Muted,
-                Text = "Ключ из /key нужен только для прокси Dagami.\nПриложение и свой прокси работают без ключа."
+                Text = "Поддерживаются ключи DAGAMI1- (@bright26bot) и коды / DoH-ссылки\nс https://private.dagami.best/. Приложение и свой прокси работают без ключа."
             };
             Controls.Add(descLabel);
 
@@ -127,7 +133,7 @@ namespace DevProxyApp {
                 AutoSize = true,
                 Font = new Font("Segoe UI", 8),
                 ForeColor = FluentTheme.Muted,
-                Text = "Ключ для подключения начинается с DAGAMI1-"
+                Text = "DAGAMI1-… · код кабинета private.dagami.best · https://private.dagami.best/…/dns-query"
             };
             card.Controls.Add(hintLabel);
 
@@ -174,15 +180,32 @@ namespace DevProxyApp {
             _activateBtn.Click += (s, e) => DoActivate();
             Controls.Add(_activateBtn);
 
+            var privateSiteBtn = new Button {
+                Location = new Point(32, 336),
+                Size = new Size(244, 28),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = FluentTheme.Surface,
+                ForeColor = FluentTheme.Accent,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                Text = "Открыть private.dagami.best",
+                Cursor = Cursors.Hand
+            };
+            privateSiteBtn.FlatAppearance.BorderColor = FluentTheme.Border;
+            privateSiteBtn.Click += (s, e) => {
+                try { Process.Start(new ProcessStartInfo(PrivateDagamiAccess.BaseUrl) { UseShellExecute = true }); }
+                catch (Exception ex) { MessageBox.Show(this, "Не удалось открыть браузер: " + ex.Message, Brand.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            };
+            Controls.Add(privateSiteBtn);
+
             _saveOfflineBtn = new Button {
-                Location = new Point(32,342), Size = new Size(240,26),
-                Text = "Сохранить ключ без сети"
+                Location = new Point(286, 336), Size = new Size(202, 28),
+                Text = "Сохранить DAGAMI1- без сети"
             };
             _saveOfflineBtn.Click += (s,e) => SaveOffline();
             Controls.Add(_saveOfflineBtn);
             _exitBtn = new Button {
-                Location = new Point(280, 342),
-                Size = new Size(208, 26),
+                Location = new Point(32, 370),
+                Size = new Size(456, 26),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.Transparent,
                 ForeColor = FluentTheme.Muted,
@@ -190,6 +213,7 @@ namespace DevProxyApp {
                 Text = "Отмена",
                 Cursor = Cursors.Hand
             };
+            ClientSize = new Size(520, 404);
             _exitBtn.FlatAppearance.BorderSize = 0;
             _exitBtn.Click += (s, e) => {
                 DialogResult = DialogResult.Cancel;
@@ -235,8 +259,25 @@ namespace DevProxyApp {
                     if(_activateRoute)ProxyAccess.ConnectDevice(device);
                     else device.Commit(()=>{});
                     ManagedAccess.ClearDeferredKey();
+                } else if (PrivateDagamiAccess.IsPrivateBestInput(raw)) {
+                    _errorLabel.ForeColor = FluentTheme.Muted;
+                    _errorLabel.Text = PrivateDagamiAccess.IsDirectDohUrl(raw)
+                        ? "Сохраняем персональный DoH с private.dagami.best…"
+                        : "Получаем DNS и прокси из кабинета private.dagami.best…";
+                    var result = await Task.Run(() => PrivateDagamiAccess.Connect(raw, false));
+                    if (IsDisposed || Disposing || !Visible) return;
+                    if (!result.Ok) {
+                        _errorLabel.ForeColor = Color.FromArgb(255, 107, 107);
+                        _errorLabel.Text = result.Status;
+                        return;
+                    }
+                    if (_canChangeRoute != null && !_canChangeRoute()) {
+                        _errorLabel.Text = "Остановите активные сессии и повторите подключение.";
+                        return;
+                    }
+                    if (_activateRoute) PrivateDagamiAccess.ApplyToConfig(result.DohUrl, result.ProxyUrl);
                 } else {
-                    throw new ArgumentException("Для прокси получите ключ DAGAMI1- через /key. Приложение работает без активации.");
+                    throw new ArgumentException("Введите ключ DAGAMI1- из /key, код или DoH-ссылку с https://private.dagami.best/.");
                 }
                 DialogResult = DialogResult.OK;
                 Close();

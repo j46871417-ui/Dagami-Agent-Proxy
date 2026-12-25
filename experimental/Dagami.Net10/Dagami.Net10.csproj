@@ -54,11 +54,23 @@
   <ItemGroup Condition="'$(BuildCli)' != 'true'">
     <EmbeddedResource Include="../../assets/dagami-agent-proxy.ico" LogicalName="Dagami.AgentProxy.ico" />
     <EmbeddedResource Include="../../assets/icon-64.png" LogicalName="Dagami.AgentProxy.png" />
-    <EmbeddedResource Include="../../browser-extension/popup.html" LogicalName="DevProxy.BrowserExtension.popup.html" />
-    <EmbeddedResource Include="../../browser-extension/popup.js" LogicalName="DevProxy.BrowserExtension.popup.js" />
-    <EmbeddedResource Include="../../browser-extension/route.js" LogicalName="DevProxy.BrowserExtension.route.js" />
-    <EmbeddedResource Include="../../browser-extension/background.js" LogicalName="DevProxy.BrowserExtension.background.js" />
     <EmbeddedResource Include="../../browser-extension/manifest.json" LogicalName="DevProxy.BrowserExtension.manifest.json" />
+    <EmbeddedResource Include="../../browser-extension/background.js" LogicalName="DevProxy.BrowserExtension.background.js" />
+    <EmbeddedResource Include="../../browser-extension/route.js" LogicalName="DevProxy.BrowserExtension.route.js" />
+    <EmbeddedResource Include="../../browser-extension/popup.html" LogicalName="DevProxy.BrowserExtension.popup.html" />
+    <EmbeddedResource Include="../../browser-extension/popup.css" LogicalName="DevProxy.BrowserExtension.popup.css" />
+    <EmbeddedResource Include="../../browser-extension/popup.js" LogicalName="DevProxy.BrowserExtension.popup.js" />
+    <EmbeddedResource Include="../../browser-extension/popup-sites.js" LogicalName="DevProxy.BrowserExtension.popup-sites.js" />
+    <EmbeddedResource Include="../../browser-extension/unlock-hook.js" LogicalName="DevProxy.BrowserExtension.unlock-hook.js" />
+    <EmbeddedResource Include="../../browser-extension/unlock-manager.js" LogicalName="DevProxy.BrowserExtension.unlock-manager.js" />
+    <EmbeddedResource Include="../../browser-extension/unlock-sites.js" LogicalName="DevProxy.BrowserExtension.unlock-sites.js" />
+    <EmbeddedResource Include="../../browser-extension/unlock-status.js" LogicalName="DevProxy.BrowserExtension.unlock-status.js" />
+    <EmbeddedResource Include="../../browser-extension/icon-16.png" LogicalName="DevProxy.BrowserExtension.icon-16.png" />
+    <EmbeddedResource Include="../../browser-extension/icon-32.png" LogicalName="DevProxy.BrowserExtension.icon-32.png" />
+    <EmbeddedResource Include="../../browser-extension/icon-48.png" LogicalName="DevProxy.BrowserExtension.icon-48.png" />
+    <EmbeddedResource Include="../../browser-extension/icon-128.png" LogicalName="DevProxy.BrowserExtension.icon-128.png" />
+    <EmbeddedResource Include="../../browser-extension/LICENSE" LogicalName="DevProxy.BrowserExtension.LICENSE" />
+    <EmbeddedResource Include="../../assets/browser-extension/Dagami-Proxy-0.5.7.crx" LogicalName="DevProxy.BrowserExtension.Crx" />
   </ItemGroup>
 
   <!-- Windows-specific compatibility packages required on .NET 10 -->

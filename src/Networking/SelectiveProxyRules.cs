@@ -79,23 +79,12 @@ namespace DevProxyApp {
  public static class SelectiveProxyRules {
   public const string Path = "/dagami-selective.pac";
 
+  internal static string GenerateBrowserPac(int port) {
+   return GeneratePac(ReadBuiltInDomains(),port,true);
+  }
+
   internal static void ExportBrowserExtension(string directory,int port) {
-   string config = "globalThis.dagamiConfig = " + new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(
-       new { port=port, pac=GeneratePac(ReadBuiltInDomains(),port,true) }) + ";\n";
-   Directory.CreateDirectory(directory);
-   foreach(string name in new[]{"popup.html","popup.js","route.js","background.js","config.js","manifest.json"}) {
-    string destination = System.IO.Path.Combine(directory,name);
-    string temporary = destination+"."+Guid.NewGuid().ToString("N")+".tmp";
-    try {
-     if(name=="config.js")File.WriteAllText(temporary,config,new UTF8Encoding(false));
-     else using(var input = typeof(SelectiveProxyRules).Assembly.GetManifestResourceStream("DevProxy.BrowserExtension."+name)) {
-      if(input == null)throw new InvalidOperationException("В сборке отсутствует файл расширения.");
-      using(var output = new FileStream(temporary,FileMode.CreateNew))input.CopyTo(output);
-     }
-     if(File.Exists(destination))File.Replace(temporary,destination,null);
-     else File.Move(temporary,destination);
-    } finally { if(File.Exists(temporary))File.Delete(temporary); }
-   }
+   BrowserExtensionManager.ExtractFiles(directory,port,false);
   }
 
   public static string BuiltInPac(int port) {

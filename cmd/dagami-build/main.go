@@ -31,7 +31,7 @@ import (
 const nativeExe = "DagamiAgentProxy.exe"
 const consoleExe = "DagamiCli.exe"
 
-var nativeSources = strings.Fields(`Core/Program.cs Core/JobObjectManager.cs Core/Logger.cs Core/BugReports.cs Configuration/AppModels.cs Configuration/ConfigManager.cs Configuration/ProfileTransfer.cs Diagnostics/DiagnosticRunner.cs Diagnostics/LocalMonitoringSummary.cs Diagnostics/ProxyDiagnostics.cs Proxy/LocalProxyBridge.cs Proxy/ProxyEngine.cs Proxy/AiRoutePlan.cs Proxy/AiServiceCoverage.cs Proxy/AutomaticAiRoute.cs Proxy/AutomaticSystemRoute.cs Dns/DnsManager.cs Dns/AnswerSanity.cs Dns/BrowserDiagnostics.cs Dns/DnsAgent.cs Dns/DnsBenchmark.cs Dns/DnsCatalogue.cs Dns/DnsProviders.cs Dns/DnsTransport.cs Dns/LocalPort53.cs Dns/SystemDnsManager.cs Networking/DpiDesync.cs Networking/DpiPacketSplitter.cs Networking/GatewayTransport.cs Networking/HttpWire.cs Networking/LoopbackPeer.cs Networking/RouteHealth.cs Networking/RouteStatistics.cs Networking/SelectiveProxyRules.cs Networking/WinDivertPacketTest.cs Applications/AppProxyPolicy.cs Applications/ApplicationDiscovery.cs Applications/ApplicationRuntime.cs Applications/ApplicationSupport.cs Applications/JetBrainsProxySettings.cs Applications/AntigravityIntegration.cs Applications/AntigravityLogin.cs Applications/AntigravityModelFeedback.cs Applications/NativeShortcuts.cs Applications/NativeLaunchBroker.cs Applications/NativeSessions.cs Cli/CliRegionGate.cs Cli/NativeCli.cs Cli/NativeCliApps.cs Cli/WindowsCli.cs Platform/Brand.cs Platform/NativeStartup.cs Platform/ProxyEnvironment.cs Platform/WindowsMenu.cs Platform/WindowsNetworkProfile.cs Recovery/RecoveryTool.cs Security/ManagedAccess.cs Security/ProxyAccess.cs Updates/NativeUpdates.cs Updates/UpdateInstaller.cs Updates/UpdateUi.cs Ui/MainForm.Core.cs Ui/ModernizationDialogs.cs Ui/AntigravityUi.cs Ui/FluentUi.cs Ui/NativeUi.cs Ui/SimpleUi.cs`)
+var nativeSources = strings.Fields(`Core/Program.cs Core/JobObjectManager.cs Core/Logger.cs Core/BugReports.cs Configuration/AppModels.cs Configuration/ConfigManager.cs Configuration/ProfileTransfer.cs Diagnostics/DiagnosticRunner.cs Diagnostics/LocalMonitoringSummary.cs Diagnostics/ProxyDiagnostics.cs Proxy/LocalProxyBridge.cs Proxy/ProxyEngine.cs Proxy/AiRoutePlan.cs Proxy/AiServiceCoverage.cs Proxy/AutomaticAiRoute.cs Proxy/AutomaticSystemRoute.cs Dns/DnsManager.cs Dns/AnswerSanity.cs Dns/BrowserDiagnostics.cs Dns/DnsAgent.cs Dns/DnsBenchmark.cs Dns/DnsCatalogue.cs Dns/DnsProviders.cs Dns/DnsTransport.cs Dns/LocalPort53.cs Dns/SystemDnsManager.cs Networking/DpiDesync.cs Networking/DpiPacketSplitter.cs Networking/GatewayTransport.cs Networking/HttpWire.cs Networking/LoopbackPeer.cs Networking/RouteHealth.cs Networking/RouteStatistics.cs Networking/SelectiveProxyRules.cs Networking/WinDivertPacketTest.cs Applications/AppProxyPolicy.cs Applications/ApplicationDiscovery.cs Applications/ApplicationRuntime.cs Applications/ApplicationSupport.cs Applications/JetBrainsProxySettings.cs Applications/AntigravityIntegration.cs Applications/AntigravityLogin.cs Applications/AntigravityModelFeedback.cs Applications/NativeShortcuts.cs Applications/NativeLaunchBroker.cs Applications/NativeSessions.cs Cli/CliRegionGate.cs Cli/NativeCli.cs Cli/NativeCliApps.cs Cli/WindowsCli.cs Platform/Brand.cs Platform/BrowserExtensionManager.cs Platform/NativeStartup.cs Platform/ProxyEnvironment.cs Platform/WindowsMenu.cs Platform/WindowsNetworkProfile.cs Recovery/RecoveryTool.cs Security/ManagedAccess.cs Security/PrivateDagamiAccess.cs Security/ProxyAccess.cs Updates/NativeUpdates.cs Updates/UpdateInstaller.cs Updates/UpdateUi.cs Ui/MainForm.Core.cs Ui/ModernizationDialogs.cs Ui/AntigravityUi.cs Ui/FluentUi.cs Ui/NativeUi.cs Ui/SimpleUi.cs`)
 var references = strings.Fields("System.dll System.Core.dll System.Drawing.dll System.Windows.Forms.dll System.Security.dll System.Web.Extensions.dll System.IO.Compression.dll System.Xml.dll System.ServiceProcess.dll")
 var targets = []string{"windows/amd64", "darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64"}
 var secretPatterns = map[string]*regexp.Regexp{
@@ -432,7 +432,13 @@ func compiler() string {
 	return filepath.Join(os.Getenv("WINDIR"), "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
 }
 
-var browserExtensionFiles = []string{"manifest.json", "popup.html", "popup.js", "route.js", "background.js"}
+var browserExtensionFiles = []string{
+	"manifest.json", "background.js", "route.js",
+	"popup.html", "popup.css", "popup.js", "popup-sites.js",
+	"unlock-hook.js", "unlock-manager.js", "unlock-sites.js", "unlock-status.js",
+	"icon-16.png", "icon-32.png", "icon-48.png", "icon-128.png",
+	"LICENSE",
+}
 
 func buildWindows(dir string, sign func(string) error) (string, error) {
 	if runtime.GOOS != "windows" {
@@ -479,6 +485,7 @@ func buildWindows(dir string, sign func(string) error) (string, error) {
 			for _, file := range browserExtensionFiles {
 				args = append(args, "/resource:browser-extension/"+file+",DevProxy.BrowserExtension."+file)
 			}
+			args = append(args, "/resource:assets/browser-extension/Dagami-Proxy-0.5.7.crx,DevProxy.BrowserExtension.Crx")
 		}
 		if e = execRun(compiler(), nil, args...); e != nil {
 			return "", e

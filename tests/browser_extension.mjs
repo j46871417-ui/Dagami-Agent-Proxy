@@ -392,14 +392,14 @@ function createHarness(options = {}) {
 // 9. MV3 SW alarm lifecycle, self-triggered onChange ignore, serialization, monitorRoute vs enable race
 {
   const hExisting = createHarness({
-    existingAlarm: {name: 'dagami-route-health', periodInMinutes: 0.5}
+    existingAlarm: {name: 'dagami-route-health', periodInMinutes: 1}
   });
   assert.equal(hExisting.alarmsCreated.length, 0, 'alarm timer was reset despite existing alarm');
 
   const hNew = createHarness();
   assert.equal(hNew.alarmsCreated.length, 1, 'missing alarm was not created');
   assert.equal(hNew.alarmsCreated[0].name, 'dagami-route-health');
-  assert.equal(hNew.alarmsCreated[0].info.periodInMinutes, 0.5);
+  assert.equal(hNew.alarmsCreated[0].info.periodInMinutes, 1);
 
   // Ignore self-triggered onChange while applying
   const hSelf = createHarness();
@@ -483,17 +483,22 @@ function createHarness(options = {}) {
   function createPopupHarness(dagamiOverrides = {}) {
     const h = createHarness({...dagamiOverrides, loadBackground: false});
     const listeners = new Map();
-    const makeEl = (extra = {}) => ({
-      value: '',
-      checked: false,
-      disabled: true,
-      textContent: '',
-      reportValidity: () => true,
-      addEventListener(type, fn) {
-        listeners.set(type, fn);
-      },
-      ...extra
-    });
+    const makeEl = (extra = {}) => {
+      const own = new Map();
+      return {
+        value: '',
+        checked: false,
+        disabled: true,
+        textContent: '',
+        dataset: {},
+        reportValidity: () => true,
+        addEventListener(type, fn) {
+          own.set(type, fn);
+        },
+        _listeners: own,
+        ...extra
+      };
+    };
     const portField = makeEl();
     const toggle = makeEl();
     const status = makeEl();
@@ -512,6 +517,35 @@ function createHarness(options = {}) {
       return intervals.length;
     };
 
+    h.context.chrome.runtime = h.context.chrome.runtime || {};
+    h.context.chrome.runtime.sendMessage = async msg => {
+      if (!msg || msg.type !== 'dagami-proxy') return {ok: false, reason: 'unknown message'};
+      try {
+        if (msg.action === 'enable') {
+          await h.context.Dagami.enable(msg.port, msg.options);
+          return {ok: true, port: msg.port};
+        }
+        if (msg.action === 'disable') {
+          const result = await h.context.Dagami.disable();
+          if (result && result.ok) {
+            await h.context.chrome.storage.local.remove('offlineReason');
+            await h.context.chrome.storage.local.set({wanted: false, bridgeOnline: false});
+          }
+          return {ok: true};
+        }
+        if (msg.action === 'probe') {
+          await h.context.Dagami.bridgeReady(msg.port);
+          return {ok: true, port: msg.port};
+        }
+        if (msg.action === 'migrate') {
+          await h.context.Dagami.migrate();
+          return {ok: true};
+        }
+        return {ok: false, reason: 'unsupported action'};
+      } catch (err) {
+        return {ok: false, reason: err?.message || String(err)};
+      }
+    };
     vm.runInContext(popupSource, h.context);
 
     return {
@@ -522,7 +556,7 @@ function createHarness(options = {}) {
       intervals,
       triggerChange: async checked => {
         toggle.checked = checked;
-        const fn = listeners.get('change');
+        const fn = toggle._listeners.get('change');
         assert.ok(fn, 'toggle change listener not registered');
         await fn();
       }

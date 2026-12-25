@@ -60,29 +60,68 @@ globalThis.Dagami = (() => {
     const match = legacy.exec(pac?.url ?? "") ||
       /^\/\/ Dagami local port: (\d+)\r?\n/.exec(pac?.data ?? "");
     const port = Number(match?.[1]);
-    return validPort(port) ? port : defaultPort;
+    return validPort(port) ? port : null;
   }
 
-  function buildPac(port) {
+  const defaultOptions = {full: false, strict: false, reconnect: false};
+  function normalizeOptions(raw) {
+    return {full: raw?.full === true, strict: raw?.strict === true, reconnect: raw?.reconnect === true};
+  }
+
+  function optionsFrom(value) {
+    const match = /\n\/\/ Dagami mode: (selective|full) (fallback|strict)\r?\n/.exec(value?.pacScript?.data ?? "");
+    return normalizeOptions({full: match?.[1] === "full", strict: match?.[2] === "strict"});
+  }
+
+  // Keep loopback, local hostnames and private address literals outside full mode.
+  function isPrivateHost(host) {
+    let h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+    if (!h || h === "localhost" || /\.(localhost|local|lan|internal)$/.test(h)) return true;
+    if (h.includes(":")) {
+      if (h.startsWith("::ffff:")) {
+        const mapped = h.slice(7);
+        if (mapped.includes(".")) return isPrivateHost(mapped);
+        const pair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
+        if (pair) {
+          const upper = parseInt(pair[1], 16), lower = parseInt(pair[2], 16);
+          return isPrivateHost([upper >> 8, upper & 255, lower >> 8, lower & 255].join("."));
+        }
+      }
+      return h === "::" || h === "::1" || /^(fc|fd|fe[89ab]|ff)/.test(h);
+    }
+    if (!h.includes(".")) return true;
+    const match = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+    if (!match) return false;
+    const a = Number(match[1]), b = Number(match[2]);
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+
+  function buildPac(port, rawOptions = defaultOptions) {
     if (!configValid) throw new Error(configError);
     if (!validPort(port)) throw new Error("Укажите порт от 1 до 65535.");
     const marker = `PROXY 127.0.0.1:${config.port};`;
     if (!config.pac.includes(marker)) {
       throw new Error(`В конфигурации расширения (config.js) не найден маркер ${marker}.`);
     }
-    const pac = config.pac.split(marker).join(`PROXY 127.0.0.1:${port};`);
-    return `// Dagami local port: ${port}\n${pac}`;
+    const options = normalizeOptions(rawOptions);
+    const directive = `PROXY 127.0.0.1:${port}${options.strict ? "" : "; DIRECT"}`;
+    const pac = options.full
+      ? `${isPrivateHost.toString()}\nfunction FindProxyForURL(url, host) {\n  return isPrivateHost(host) ? "DIRECT" : "${directive}";\n}\n`
+      : config.pac.split(`${marker} DIRECT`).join(directive);
+    return `// Dagami local port: ${port}\n// Dagami mode: ${options.full ? "full" : "selective"} ${options.strict ? "strict" : "fallback"}\n${pac}`;
   }
 
-  function apply(port) {
-    const data = buildPac(port);
+  function apply(port, options = defaultOptions) {
+    const data = buildPac(port, options);
     return runMutation(() => settings.set({
       scope,
-      value: {mode: "pac_script", pacScript: {data, mandatory: false}}
+      value: {mode: "pac_script", pacScript: {data, mandatory: options.strict === true}}
     }));
   }
 
-  async function enable(port) {
+  async function enable(port, rawOptions = defaultOptions, discover = false) {
     if (!configValid) throw new Error(configError);
     if (!validPort(port)) throw new Error("Укажите порт от 1 до 65535.");
     operationEpoch++;
@@ -90,7 +129,9 @@ globalThis.Dagami = (() => {
     if (![own, available].includes(current.levelOfControl)) {
       throw new Error("Прокси контролирует политика браузера или другое расширение.");
     }
-    if (!await bridgeReady(port)) {
+    const options = normalizeOptions(rawOptions);
+    const probe = discover ? await discoverBridge(port) : await probePort(port);
+    if (!probe.ready) {
       throw new Error("Маршрут не отвечает. Проверьте подключение в Dagami; настройки браузера не менялись.");
     }
     await chrome.storage.local.remove("offlineReason");
@@ -98,7 +139,9 @@ globalThis.Dagami = (() => {
     if (![own, available].includes(latest.levelOfControl) || !stableEqual(latest.value, current.value)) {
       throw new Error("Настройки прокси изменились во время проверки. Повторите включение.");
     }
-    await apply(port);
+    await apply(probe.port, options);
+    await chrome.storage.local.set({port: probe.port, routeOptions: options, wanted: true, checkedAt: Date.now(), latencyMs: probe.latencyMs, bridgeOnline: true});
+    return probe;
   }
 
   async function disable() {
@@ -116,22 +159,28 @@ globalThis.Dagami = (() => {
   async function migrate() {
     if (!configValid) return {ok: false, migrated: false, reason: configError};
     const current = await read();
-    if (current.levelOfControl !== own || !legacy.test(current.value?.pacScript?.url ?? "")) {
+    if (current.levelOfControl !== own) {
       return {ok: true, migrated: false};
     }
     const port = portFrom(current.value);
     if (!validPort(port)) {
-      return {ok: false, migrated: false, reason: "Укажите порт от 1 до 65535."};
+      return {ok: true, migrated: false};
+    }
+    const options = optionsFrom(current.value);
+    const pac = current.value?.pacScript;
+    // A store update may change the bundled domains while an older PAC is active.
+    if (pac?.data === buildPac(port, options) && Boolean(pac.mandatory) === options.strict) {
+      return {ok: true, migrated: false};
     }
     const latest = await read();
     if (
       latest.levelOfControl !== own ||
-      !legacy.test(latest.value?.pacScript?.url ?? "") ||
       !stableEqual(latest.value, current.value)
     ) {
       return {ok: false, migrated: false, reason: "Настройки прокси изменились во время миграции."};
     }
-    await apply(port);
+    await apply(port, options);
+    await chrome.storage.local.set({port});
     return {ok: true, migrated: true, port};
   }
 
@@ -159,6 +208,47 @@ globalThis.Dagami = (() => {
     }
   }
 
+  async function probePort(port, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS) {
+    const started = Date.now();
+    const ready = await bridgeReady(port, timeoutMs);
+    return {ready, port, latencyMs: Date.now() - started};
+  }
+
+  async function discoverBridge(port) {
+    if (!validPort(port)) return {ready: false, port, latencyMs: 0};
+    const first = await probePort(port);
+    if (first.ready) return first;
+    const advertised = await Promise.all([53210,53211,53212].map(async discoveryPort => {
+      try {
+        const response = await fetch(`http://127.0.0.1:${discoveryPort}/dagami-discovery`, {
+          cache: "no-store", redirect: "error", credentials: "omit",
+          signal: AbortSignal.timeout(1500)
+        });
+        if (!response.ok) return [];
+        const data = await response.json();
+        return data?.dagamiDiscovery === true && Array.isArray(data.ports)
+          ? data.ports.filter(validPort).slice(0, 32) : [];
+      } catch { return []; }
+    }));
+    const candidates = [...new Set([...advertised.flat(), ...[port, defaultPort]
+      .filter(validPort)
+      .flatMap(base => Array.from({length: 10}, (_, offset) => base + offset))]
+      .filter(candidate => validPort(candidate) && candidate !== port))];
+    const publishedPorts = new Set(advertised.flat());
+    const results = await Promise.all(candidates.map(candidate =>
+      probePort(candidate, publishedPorts.has(candidate) ? DEFAULT_HEALTH_TIMEOUT_MS : 3500)));
+    return results.find(result => result.ready) || first;
+  }
+
+  function classifyHost(host, options) {
+    const normalized = String(host || "").toLowerCase().replace(/\.+$/, "");
+    if (isPrivateHost(normalized)) return false;
+    if (normalizeOptions(options).full) return true;
+    // The catalog is generated locally. Match its exact and suffix host tests.
+    const matches = [...config.pac.matchAll(/host === "([a-z0-9.-]+)"( \|\| dnsDomainIs\(host, "\.[a-z0-9.-]+"\))?/g)];
+    return matches.some(([, domain, suffix]) => normalized === domain || (suffix && normalized.endsWith("." + domain)));
+  }
+
   return {
     own,
     available,
@@ -168,6 +258,11 @@ globalThis.Dagami = (() => {
     validPort,
     stableEqual,
     buildPac,
+    normalizeOptions,
+    optionsFrom,
+    classifyHost,
+    probePort,
+    discoverBridge,
     read,
     enable,
     disable,
