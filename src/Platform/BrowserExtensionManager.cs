@@ -356,24 +356,48 @@ namespace DevProxyApp
             if (writeCrx)
             {
                 Directory.CreateDirectory(InstallRoot);
-                string tempCrx = CrxPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                try
+                byte[] crxBytes;
+                using (var input = asm.GetManifestResourceStream(CrxResourceName))
                 {
-                    using (var input = asm.GetManifestResourceStream(CrxResourceName))
+                    if (input == null)
+                        throw new InvalidOperationException("В сборке отсутствует подписанный CRX-пакет расширения.");
+                    using (var ms = new MemoryStream())
                     {
-                        if (input == null)
-                            throw new InvalidOperationException("В сборке отсутствует подписанный CRX-пакет расширения.");
-                        using (var output = new FileStream(tempCrx, FileMode.CreateNew, FileAccess.Write))
-                            input.CopyTo(output);
+                        input.CopyTo(ms);
+                        crxBytes = ms.ToArray();
                     }
-                    if (File.Exists(CrxPath)) File.Replace(tempCrx, CrxPath, null);
-                    else File.Move(tempCrx, CrxPath);
-                    File.WriteAllText(Path.Combine(InstallRoot, "version.txt"), Version, Encoding.ASCII);
                 }
-                finally
+                bool sameExisting = false;
+                if (File.Exists(CrxPath))
                 {
-                    if (File.Exists(tempCrx)) try { File.Delete(tempCrx); } catch (IOException) { }
+                    try
+                    {
+                        var fi = new FileInfo(CrxPath);
+                        if (fi.Length == crxBytes.Length)
+                        {
+                            byte[] cur = File.ReadAllBytes(CrxPath);
+                            sameExisting = true;
+                            for (int i = 0; i < cur.Length; i++)
+                                if (cur[i] != crxBytes[i]) { sameExisting = false; break; }
+                        }
+                    }
+                    catch (IOException) { }
                 }
+                if (!sameExisting)
+                {
+                    string tempCrx = CrxPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        File.WriteAllBytes(tempCrx, crxBytes);
+                        if (File.Exists(CrxPath)) File.Replace(tempCrx, CrxPath, null);
+                        else File.Move(tempCrx, CrxPath);
+                    }
+                    finally
+                    {
+                        if (File.Exists(tempCrx)) try { File.Delete(tempCrx); } catch (IOException) { }
+                    }
+                }
+                File.WriteAllText(Path.Combine(InstallRoot, "version.txt"), Version, Encoding.ASCII);
             }
         }
 

@@ -311,7 +311,9 @@ namespace DevProxyApp
                         activateCsrf = ExtractCsrf(reload);
                     }
                     bool stillOnForm = html.IndexOf("action=\"/login\"", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                       html.IndexOf("action='/login'", StringComparison.OrdinalIgnoreCase) >= 0;
+                                       html.IndexOf("action='/login'", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       html.IndexOf("action=\"/activate\"", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       html.IndexOf("action='/activate'", StringComparison.OrdinalIgnoreCase) >= 0;
                     if (stillOnForm && !string.IsNullOrEmpty(activateCsrf))
                     {
                         string actBody = "csrf=" + Uri.EscapeDataString(activateCsrf) + "&code=" + Uri.EscapeDataString(code.Trim());
