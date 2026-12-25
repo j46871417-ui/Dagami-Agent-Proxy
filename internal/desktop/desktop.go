@@ -63,6 +63,11 @@ func RunLaunch(c *portable.Controller, page, launch string) error {
 				})
 			})
 			d.render()
+			if !d.preview {
+				go func() {
+					_ = portable.AutoUpdateInstalledExtensions("", 53200, false)
+				}()
+			}
 			if launch != "" {
 				d.run("Запуск приложения", func() (string, error) { return "", c.Launch(launch) })
 			}
@@ -347,8 +352,109 @@ func (d *desktop) profiles(snapshot portable.Snapshot) {
 				return "Реквизиты поставщиков остаются на сервере. Используется действующая привязка устройства.", d.controller.SelectPaidManaged()
 			})
 		}),
+		action("private.dagami.best", d.privateDagamiPage),
+		action("Расширение "+portable.BrowserExtensionVersion, d.extensionPage),
 	}
 	d.showPage(v)
+}
+
+func (d *desktop) privateDagamiPage() {
+	saved, _ := d.controller.LoadPrivateDagami()
+	detail := "Вставьте код доступа веб-кабинета private.dagami.best или готовую персональную DoH-ссылку. DNS и прокси подтягиваются автоматически."
+	prefill := ""
+	if saved != nil {
+		if saved.CabinetCode != "" {
+			prefill = saved.CabinetCode
+		} else {
+			prefill = saved.DohURL
+		}
+		detail = "Сохранено — DNS: " + portable.MaskPrivateValue(saved.DohURL)
+		if saved.ProxyURL != "" {
+			detail += " · Прокси: " + portable.MaskPrivateValue(saved.ProxyURL)
+		}
+	}
+	d.showPage(view{
+		title:  "private.dagami.best",
+		detail: detail,
+		fields: []field{{label: "Код кабинета или DoH-ссылка", value: prefill}},
+		actions: []button{
+			action("Открыть сайт", func() {
+				if err := openExternalURL(portable.PrivateDagamiBaseURL); err != nil {
+					d.report("private.dagami.best", portable.PrivateDagamiBaseURL)
+				}
+			}),
+			{"Получить и подключить", func(_ int, values []string) {
+				raw := strings.TrimSpace(values[0])
+				d.run("private.dagami.best", func() (string, error) {
+					res, err := d.controller.ConnectPrivateDagami(d.ctx, raw)
+					if err != nil {
+						return "", err
+					}
+					msg := res.Status
+					if res.DohURL != "" {
+						msg += "\nDNS: " + portable.MaskPrivateValue(res.DohURL)
+					}
+					if res.ProxyURL != "" {
+						msg += "\nПрокси: " + portable.MaskPrivateValue(res.ProxyURL)
+					}
+					return msg, nil
+				})
+			}},
+			action("Очистить", func() {
+				d.run("Очистка private.dagami.best", func() (string, error) {
+					return "Сохранённые данные private.dagami.best удалены.", d.controller.ClearPrivateDagami()
+				})
+			}),
+			action("Назад", d.render),
+		},
+	})
+}
+
+func (d *desktop) extensionPage() {
+	browsers := portable.DetectExtensionBrowsers()
+	var items, ids, paths []string
+	for _, b := range browsers {
+		items = append(items, b.Name+" — "+b.StatusLabel)
+		ids = append(ids, b.ID)
+		paths = append(paths, b.ExePath)
+	}
+	withBrowser := func(label string, fn func(portable.BrowserExtTarget) (string, error)) button {
+		return button{label, func(i int, _ []string) {
+			if i >= 0 && i < len(browsers) {
+				b := browsers[i]
+				d.run("Расширение "+portable.BrowserExtensionVersion, func() (string, error) { return fn(b) })
+			}
+		}}
+	}
+	detail := fmt.Sprintf("Dagami Proxy v%s · выберите конкретный браузер для установки, обновления или удаления.", portable.BrowserExtensionVersion)
+	if len(browsers) == 0 {
+		detail = "Установленные Chromium-браузеры не обнаружены. Файлы можно распаковать в " + portable.ExtensionUnpackedDir()
+	}
+	d.showPage(view{
+		title:     "Расширение браузера " + portable.BrowserExtensionVersion,
+		detail:    detail,
+		items:     items,
+		itemIDs:   ids,
+		itemPaths: paths,
+		actions: []button{
+			withBrowser("Установить / обновить", func(b portable.BrowserExtTarget) (string, error) {
+				return portable.InstallExtensionForBrowser(b, "", "", 53200)
+			}),
+			withBrowser("Удалить из выбранного", func(b portable.BrowserExtTarget) (string, error) {
+				return portable.UninstallExtensionForBrowser(b)
+			}),
+			action("Обновить установленные", func() {
+				d.run("Автообновление расширения", func() (string, error) {
+					notes := portable.AutoUpdateInstalledExtensions("", 53200, true)
+					if len(notes) == 0 {
+						return "Все уже установленные браузеры актуальны (v" + portable.BrowserExtensionVersion + ").", nil
+					}
+					return strings.Join(notes, "\n"), nil
+				})
+			}),
+			action("Назад", d.render),
+		},
+	})
 }
 
 func (d *desktop) managedPair() {

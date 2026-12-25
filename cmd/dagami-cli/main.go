@@ -92,6 +92,8 @@ func help() {
   compare СЕРВИС [ID ...]       системный маршрут и до трёх сохранённых профилей
   apps [--json] | app add ПУТЬ [ИМЯ] | run APP_ID [-- АРГУМЕНТЫ]
   profiles | proxy set [ИМЯ] | proxy select ID | proxy paid | activate
+  private-best [status|connect|clear]   ключи и DoH с https://private.dagami.best/
+  extension [status|install ID|uninstall ID|update]  расширение 0.5.7 по браузеру
   bridge                         локальный HTTP-мост до Ctrl+C
   dns status | dns apply ИНТЕРФЕЙС IP | dns restore
   recover --apply | terms [accept] | help | version`)
@@ -261,6 +263,10 @@ func (t terminal) command(args []string) error {
 		return nil
 	case "dns":
 		return t.dns(ctx, c, args)
+	case "private-best":
+		return t.privateBest(ctx, c, args)
+	case "extension":
+		return t.extension(args)
 	default:
 		return usage("неизвестная команда; список: help")
 	}
@@ -294,6 +300,118 @@ func (t terminal) secret(prompt string) (string, error) {
 		return "", usage("нужно значение длиной до 4096 символов")
 	}
 	return value, nil
+}
+
+func (t terminal) privateBest(ctx context.Context, c *portable.Controller, args []string) error {
+	sub := "status"
+	if len(args) >= 2 {
+		sub = args[1]
+	}
+	switch sub {
+	case "status":
+		cfg, err := c.LoadPrivateDagami()
+		if err != nil {
+			return err
+		}
+		if cfg == nil {
+			fmt.Println("private.dagami.best не настроен.")
+			return nil
+		}
+		fmt.Println("DNS:", portable.MaskPrivateValue(cfg.DohURL))
+		if cfg.ProxyURL != "" {
+			fmt.Println("Прокси:", portable.MaskPrivateValue(cfg.ProxyURL))
+		}
+		if cfg.FetchedAtUTC != "" {
+			fmt.Println("Обновлено:", cfg.FetchedAtUTC)
+		}
+		return nil
+	case "connect":
+		code, err := t.secret("Код или DoH-ссылка private.dagami.best: ")
+		if err != nil {
+			return err
+		}
+		res, err := c.ConnectPrivateDagami(ctx, code)
+		if err != nil {
+			return err
+		}
+		fmt.Println(res.Status)
+		if res.DohURL != "" {
+			fmt.Println("DNS:", portable.MaskPrivateValue(res.DohURL))
+		}
+		if res.ProxyURL != "" {
+			fmt.Println("Прокси:", portable.MaskPrivateValue(res.ProxyURL))
+		}
+		return nil
+	case "clear":
+		if err := c.ClearPrivateDagami(); err != nil {
+			return err
+		}
+		fmt.Println("Данные private.dagami.best удалены.")
+		return nil
+	default:
+		return usage("private-best status | connect | clear")
+	}
+}
+
+func (t terminal) extension(args []string) error {
+	sub := "status"
+	if len(args) >= 2 {
+		sub = args[1]
+	}
+	browsers := portable.DetectExtensionBrowsers()
+	switch sub {
+	case "status":
+		if len(browsers) == 0 {
+			fmt.Println("Chromium-браузеры не найдены. Папка распаковки:", portable.ExtensionUnpackedDir())
+			return nil
+		}
+		for _, b := range browsers {
+			fmt.Printf("%s\t%s\t%s\n", b.ID, b.Name, b.StatusLabel)
+		}
+		return nil
+	case "install":
+		if len(args) < 3 {
+			return usage("extension install chrome|chromium|brave|edge|vivaldi|opera")
+		}
+		for _, b := range browsers {
+			if strings.EqualFold(b.ID, args[2]) {
+				msg, err := portable.InstallExtensionForBrowser(b, "", "", 53200)
+				if err != nil {
+					return err
+				}
+				fmt.Println(msg)
+				return nil
+			}
+		}
+		return fmt.Errorf("браузер %q не найден", args[2])
+	case "uninstall":
+		if len(args) < 3 {
+			return usage("extension uninstall chrome|chromium|brave|edge|vivaldi")
+		}
+		for _, b := range browsers {
+			if strings.EqualFold(b.ID, args[2]) {
+				msg, err := portable.UninstallExtensionForBrowser(b)
+				if err != nil {
+					return err
+				}
+				fmt.Println(msg)
+				return nil
+			}
+		}
+		return fmt.Errorf("браузер %q не найден", args[2])
+	case "update":
+		notes := portable.AutoUpdateInstalledExtensions(t.dir, 53200, true)
+		if len(notes) == 0 {
+			fmt.Println("Все уже установленные браузеры актуальны (v" + portable.BrowserExtensionVersion + ").")
+			return nil
+		}
+		for _, n := range notes {
+			fmt.Println(n)
+		}
+		return nil
+	default:
+		return usage("extension status | install ID | uninstall ID | update")
+	}
 }
 
 func (t terminal) proxy(c *portable.Controller, args []string) error {

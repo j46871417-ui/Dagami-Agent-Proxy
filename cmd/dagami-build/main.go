@@ -375,6 +375,20 @@ func buildPortable(tmp, out, osName, arch string, routing bool, winForms string,
 				return e
 			}
 		}
+		if osName != "windows" {
+			prefix := ""
+			if osName == "darwin" {
+				prefix = "Dagami Agent Proxy.app/Contents/Resources/"
+			}
+			for _, file := range append(append([]string(nil), browserExtensionFiles...), "config.js") {
+				if e := zipFile(z, "browser-extension/"+file, prefix+"browser-extension/"+file, 0644); e != nil {
+					return e
+				}
+			}
+			if e := zipFile(z, "assets/browser-extension/Dagami-Proxy-0.5.7.crx", prefix+"assets/browser-extension/Dagami-Proxy-0.5.7.crx", 0644); e != nil {
+				return e
+			}
+		}
 		if osName == "windows" {
 			return nil
 		}
