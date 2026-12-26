@@ -24,13 +24,13 @@ import (
 )
 
 var (
-	modKernel32DNS            = syscall.NewLazyDLL("kernel32.dll")
-	procOpenMutexW            = modKernel32DNS.NewProc("OpenMutexW")
-	procWaitForSingleObject   = modKernel32DNS.NewProc("WaitForSingleObject")
-	procReleaseMutex          = modKernel32DNS.NewProc("ReleaseMutex")
-	modAdvapi32DNS            = syscall.NewLazyDLL("advapi32.dll")
-	procOpenProcessTokenDNS   = modAdvapi32DNS.NewProc("OpenProcessToken")
-	procGetTokenInformation   = modAdvapi32DNS.NewProc("GetTokenInformation")
+	modKernel32DNS          = syscall.NewLazyDLL("kernel32.dll")
+	procOpenMutexW          = modKernel32DNS.NewProc("OpenMutexW")
+	procWaitForSingleObject = modKernel32DNS.NewProc("WaitForSingleObject")
+	procReleaseMutex        = modKernel32DNS.NewProc("ReleaseMutex")
+	modAdvapi32DNS          = syscall.NewLazyDLL("advapi32.dll")
+	procOpenProcessTokenDNS = modAdvapi32DNS.NewProc("OpenProcessToken")
+	procGetTokenInformation = modAdvapi32DNS.NewProc("GetTokenInformation")
 )
 
 const (
@@ -264,18 +264,18 @@ func dnsChange(ctx context.Context, _ string, operation, server, _ string) (stri
 	}
 	jobID := ID()
 	request := map[string]any{
-		"JobId":              jobID,
-		"Operation":          op,
-		"Server":             server,
-		"Preset":             "Development",
-		"ChangeAdapters":     false,
-		"UseNrpt":            true,
-		"ReplaceExisting":    false,
+		"JobId":               jobID,
+		"Operation":           op,
+		"Server":              server,
+		"Preset":              "Development",
+		"ChangeAdapters":      false,
+		"UseNrpt":             true,
+		"ReplaceExisting":     false,
 		"KeepExternalChanges": true,
-		"ReplaceActiveSetup": false,
-		"ConfirmResetAll":    operation == "reset",
-		"Adapters":           []any{},
-		"EncryptedStub":      false,
+		"ReplaceActiveSetup":  false,
+		"ConfirmResetAll":     operation == "reset",
+		"Adapters":            []any{},
+		"EncryptedStub":       false,
 	}
 	raw, err := json.Marshal(request)
 	if err != nil {

@@ -139,10 +139,10 @@ func TestValidationRejectsInvalidCatalogs(t *testing.T) {
 	}
 
 	cases := map[string]string{
-		"unknown field": strings.Replace(baseJSON, `"schema_version": 1`, `"schema_version": 1, "extra": true`, 1),
+		"unknown field":      strings.Replace(baseJSON, `"schema_version": 1`, `"schema_version": 1, "extra": true`, 1),
 		"wildcard smart-dns": strings.Replace(baseJSON, `"match": "exact"`, `"match": "suffix"`, 1),
-		"uncovered probe": strings.Replace(baseJSON, `"host": "api.openai.com"`, `"host": "uncovered.example.com"`, 1),
-		"non-ai in dpi": strings.Replace(baseJSON, `"category": "ai-core"`, `"category": "non-ai-preset"`, 1),
+		"uncovered probe":    strings.Replace(baseJSON, `"host": "api.openai.com"`, `"host": "uncovered.example.com"`, 1),
+		"non-ai in dpi":      strings.Replace(baseJSON, `"category": "ai-core"`, `"category": "non-ai-preset"`, 1),
 		"conflicting overlapping scope": strings.Replace(baseJSON,
 			`{"domain": "api.openai.com", "match": "exact", "scopes": ["pac", "smart-dns"]}`,
 			`{"domain": "api.openai.com", "match": "exact", "scopes": ["pac", "smart-dns"]}, {"domain": "api.openai.com", "match": "suffix", "scopes": ["pac"]}`, 1),

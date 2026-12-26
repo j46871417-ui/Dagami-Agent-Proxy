@@ -479,7 +479,7 @@ namespace DevProxyApp
             Opacity = 1;
 
             var shell = new FluentLayout { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = BackColor };
-            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 198));
+            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 204));
             shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Controls.Add(shell);
@@ -490,7 +490,7 @@ namespace DevProxyApp
             sidebar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 82));
             sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 222));
+            sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 196));
             shell.Controls.Add(sidebar, 0, 0);
             var brand = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Padding.Empty };
             var brandIcon = new PictureBox { Location = new Point(0, 3), Size = new Size(36, 36), SizeMode = PictureBoxSizeMode.Zoom, Image = Brand.LoadImage() };
@@ -753,7 +753,7 @@ namespace DevProxyApp
                 _navigation.Add(button);
             }
             foreach(var button in _navigation)nav.Controls.Add(button);
-            var globalReport = new FluentButton { Name = "BugReportNavigationButton", Text = "Сообщить о сбое", NavigationGlyph = 3, BackColor = sidebar.BackColor, Font = new Font("Segoe UI", 9), AccessibleName = "Сообщить об ошибке — журнал и картинка", Width = 168, Height = 36, Margin = new Padding(0, 10, 0, 6) };
+            var globalReport = new FluentButton { Name = "BugReportNavigationButton", Text = "Сообщить о сбое", NavigationGlyph = 3, BackColor = sidebar.BackColor, Font = new Font("Segoe UI", 9), AccessibleName = "Сообщить об ошибке — журнал и картинка", Width = 168, Height = 36, Margin = new Padding(0, 8, 0, 4) };
             globalReport.Click += (sender, e) => OpenBugReport();
             nav.Controls.Add(globalReport);
             _pageControls = pages; _pageNames = names; _pageDescriptions = descriptions;

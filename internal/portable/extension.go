@@ -38,15 +38,15 @@ var BrowserExtensionFiles = []string{
 }
 
 type BrowserExtTarget struct {
-	ID                 string `json:"id"`
-	Name               string `json:"name"`
-	ExePath            string `json:"exePath,omitempty"`
-	ExtensionsPage     string `json:"extensionsPage"`
-	ExternalExtDir     string `json:"externalExtDir,omitempty"`
-	SupportsAuto       bool   `json:"supportsAuto"`
-	InstalledVersion   string `json:"installedVersion,omitempty"`
-	NeedsUpdate        bool   `json:"needsUpdate"`
-	StatusLabel        string `json:"statusLabel"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	ExePath          string `json:"exePath,omitempty"`
+	ExtensionsPage   string `json:"extensionsPage"`
+	ExternalExtDir   string `json:"externalExtDir,omitempty"`
+	SupportsAuto     bool   `json:"supportsAuto"`
+	InstalledVersion string `json:"installedVersion,omitempty"`
+	NeedsUpdate      bool   `json:"needsUpdate"`
+	StatusLabel      string `json:"statusLabel"`
 }
 
 func (b *BrowserExtTarget) updateStatus() {

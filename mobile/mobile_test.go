@@ -26,7 +26,7 @@ func (f fixtureKeystore) SignDER(message []byte) ([]byte, error) {
 
 type emptyDERSigner struct{}
 
-func (emptyDERSigner) PublicPoint() []byte        { return []byte{0x04} }
+func (emptyDERSigner) PublicPoint() []byte { return []byte{0x04} }
 func (emptyDERSigner) SignDER([]byte) ([]byte, error) { return nil, nil }
 
 func TestAndroidSignerUsesGatewayFormat(t *testing.T) {
