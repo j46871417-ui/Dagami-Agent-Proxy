@@ -94,9 +94,12 @@ func auditIndex() error {
 		}
 		if size > 0 {
 			if previous := seen[v.sha]; previous != "" {
-				return fmt.Errorf("duplicate staged files: %s and %s", previous, v.name)
+				if !isAllowedDuplicate(previous, v.name) {
+					return fmt.Errorf("duplicate staged files: %s and %s", previous, v.name)
+				}
+			} else {
+				seen[v.sha] = v.name
 			}
-			seen[v.sha] = v.name
 		}
 		for label, re := range secretPatterns {
 			if re.Match(body) {
@@ -109,4 +112,10 @@ func auditIndex() error {
 	}
 	fmt.Printf("PASS: %d staged files; no ignored, duplicate or recognized secret material\n", len(entries))
 	return nil
+}
+
+// The browser extension ships its own copy of the repository MIT license.
+func isAllowedDuplicate(a, b string) bool {
+	return (a == "LICENSE" && b == "browser-extension/LICENSE") ||
+		(a == "browser-extension/LICENSE" && b == "LICENSE")
 }
