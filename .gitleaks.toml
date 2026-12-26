@@ -2,3 +2,15 @@ title = "Source secret checks"
 
 [extend]
 useDefault = true
+
+[[allowlists]]
+description = "Synthetic redaction test fixtures in historical commits"
+condition = "AND"
+commits = [
+    "acc3f9563f9d4e85eb628c228c6800d5a063ef1d",
+    "377510398a56c93bfc62418104a9894b6c702d87",
+]
+paths = [
+    '''^tests/native/ModernizationChecks\.cs$''',
+    '''^internal/core/core_test\.go$''',
+]
