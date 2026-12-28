@@ -100,7 +100,11 @@ func brokerHandler(pool *routePool, auth string) (http.HandlerFunc, func()) {
 		if r.Header.Get("X-Dagami-Pool") == "paid" {
 			requestCtx = managed.WithPaidPool(requestCtx)
 		}
-		upstream, status := pool.Dial(requestCtx, "", r.Host)
+		subscriber := strings.TrimSpace(r.Header.Get("X-Dagami-Subscriber"))
+		if len(subscriber) > 64 || strings.ContainsAny(subscriber, " \t\r\n/\\") {
+			subscriber = ""
+		}
+		upstream, status := pool.Dial(requestCtx, subscriber, r.Host)
 		if upstream == nil {
 			w.WriteHeader(status)
 			return

@@ -33,6 +33,9 @@ func run() error {
 	botSocket := flag.String("bot-socket", "", "private Unix socket in a restricted runtime directory")
 	upstream := flag.String("upstream", "", "private legacy HAProxy IPv4/IPv6 loopback address and port")
 	bridgeKey := flag.String("bridge-key-file", "", "file with an unpadded base64url-encoded 32-byte bridge secret")
+	paidAccessFile := flag.String("paid-access-file", "", "optional active paid subscriptions JSON file")
+	pilotUpstream := flag.String("pilot-upstream", "", "optional loopback CONNECT broker for paid subscriptions")
+	pilotCredFile := flag.String("pilot-credential-file", "", "optional Basic authorization header file for pilot broker")
 	http2 := flag.Bool("http2", false, "enable HTTP/2 CONNECT over TLS alongside HTTP/1.1")
 	flag.Parse()
 	if *state == "" || *botSocket == "" || *key == "" || *cert == "" || *bridgeKey == "" {
@@ -46,6 +49,18 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if *paidAccessFile != "" || *pilotUpstream != "" || *pilotCredFile != "" {
+		if *paidAccessFile == "" || *pilotUpstream == "" || *pilotCredFile == "" {
+			return errors.New("set -paid-access-file, -pilot-upstream and -pilot-credential-file together")
+		}
+		pilotSecret, perr := os.ReadFile(*pilotCredFile)
+		if perr != nil {
+			return perr
+		}
+		if err := gateway.ConfigurePaidBroker(*paidAccessFile, *pilotUpstream, string(pilotSecret)); err != nil {
+			return err
+		}
+	}
 	certificate, err := tls.LoadX509KeyPair(*cert, *key)
 	if err != nil {
 		return err
@@ -58,14 +73,19 @@ func run() error {
 	if err = os.Chmod(*botSocket, 0660); err != nil {
 		return err
 	}
-	public, err := net.Listen("tcp", *listen)
+	lc := net.ListenConfig{KeepAlive: 30 * time.Second}
+	public, err := lc.Listen(context.Background(), "tcp", *listen)
 	if err != nil {
 		return err
 	}
 	defer public.Close()
 	privateServer := server(gateway.Private)
 	publicServer := server(gateway.Public)
-	publicServer.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
+	nextProtos := []string{"http/1.1"}
+	if *http2 {
+		nextProtos = []string{"h2", "http/1.1"}
+	}
+	publicServer.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12, NextProtos: nextProtos}
 	failed := make(chan error, 2)
 	go func() { failed <- privateServer.Serve(private) }()
 	go func() {
@@ -100,5 +120,5 @@ func run() error {
 
 func server(handler http.HandlerFunc) *http.Server {
 	return &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
-		WriteTimeout: 15 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192}
+		WriteTimeout: 15 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 8192}
 }

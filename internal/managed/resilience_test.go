@@ -92,3 +92,36 @@ func TestTLSFailureRetriesWithoutRU(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGatewayHealthOrderingAndHeadStart(t *testing.T) {
+	resetGatewayHealth()
+	defer resetGatewayHealth()
+	base := GatewayCandidates(bootstrapAuthority)
+	recordGatewayFailure(bootstrapAuthority, base[0])
+	recordGatewaySuccess(bootstrapAuthority, base[2])
+	ordered := orderedGatewayCandidates(bootstrapAuthority, base)
+	if ordered[0] != base[2] || ordered[len(ordered)-1] != base[0] {
+		t.Fatalf("unexpected health order: %v", ordered)
+	}
+	resetGatewayHealth()
+	conn, err := tryGatewayWithHeadStart(context.Background(), bootstrapAuthority, []string{"slow", "fast"}, func(ctx context.Context, addr string) (net.Conn, error) {
+		if addr == "slow" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		a, b := net.Pipe()
+		go func() {
+			defer b.Close()
+			var buf [1]byte
+			b.Read(buf[:])
+		}()
+		return a, nil
+	}, func(ctx context.Context, c net.Conn) (net.Conn, error) { return c, nil })
+	if err != nil {
+		t.Fatalf("head-start failed: %v", err)
+	}
+	conn.Close()
+	if got := orderedGatewayCandidates(bootstrapAuthority, []string{"slow", "fast"}); got[0] != "fast" {
+		t.Fatalf("winner not preferred: %v", got)
+	}
+}

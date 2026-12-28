@@ -105,13 +105,17 @@ namespace DevProxyApp
         }
 
         internal string HttpsReserveFor(string primary,bool publicProxy) {
-            if(!AutomaticHttpsFailover||publicProxy||ApplicationRuntime.IsDirectProxyValue(primary)||
-               string.IsNullOrEmpty(AutomaticHttpsReserve))return null;
-            Uri address,backup;
-            if(UpstreamProxyDiagnostics.TryParse(primary,out address)&&
-               UpstreamProxyDiagnostics.TryParse(AutomaticHttpsReserve,out backup)&&address.Authority==backup.Authority&&
-               address.Scheme==backup.Scheme)return null;
-            return AutomaticHttpsReserve;
+            if(publicProxy||ApplicationRuntime.IsDirectProxyValue(primary))return null;
+            if(AutomaticHttpsFailover&&!string.IsNullOrEmpty(AutomaticHttpsReserve)) {
+                Uri address,backup;
+                if(UpstreamProxyDiagnostics.TryParse(primary,out address)&&
+                   UpstreamProxyDiagnostics.TryParse(AutomaticHttpsReserve,out backup)&&address.Authority==backup.Authority&&
+                   address.Scheme==backup.Scheme)return null;
+                return AutomaticHttpsReserve;
+            }
+            if(ManagedAccess.IsPaidProfile(primary))
+                return PrivateDagamiAccess.SavedPaidProxyReserve();
+            return null;
         }
         private Dictionary<string,string[]> _verifiedAiRoutes = new Dictionary<string,string[]>();
         const string AntigravityLaunchRouteKey = "AntigravityLaunch";
@@ -176,14 +180,17 @@ namespace DevProxyApp
                 cfg.RememberVerifiedAiRoute("Antigravity",saved);
             });
         }
+        internal bool ClearAntigravityLaunchRouteInPlace() {
+            if(!_verifiedAiRoutes.ContainsKey(AntigravityLaunchRouteKey)&&!_verifiedAiRoutes.ContainsKey("Antigravity"))return false;
+            var updated=new Dictionary<string,string[]>(_verifiedAiRoutes);
+            updated.Remove(AntigravityLaunchRouteKey);
+            updated.Remove("Antigravity");
+            _verifiedAiRoutes=updated;
+            return true;
+        }
         internal void ClearAntigravityLaunchRoute() {
             if(!HasAntigravityLaunchRoute)return;
-            ChangeConnection(cfg=>{
-                var updated=new Dictionary<string,string[]>(cfg._verifiedAiRoutes);
-                updated.Remove(AntigravityLaunchRouteKey);
-                updated.Remove("Antigravity");
-                cfg._verifiedAiRoutes=updated;
-            });
+            ChangeConnection(cfg=>{ cfg.ClearAntigravityLaunchRouteInPlace(); });
         }
         internal void SaveAutomaticHttpsReserve(string proxy,bool enableFailover=false) {
             if(!string.IsNullOrEmpty(proxy)){
@@ -253,6 +260,17 @@ namespace DevProxyApp
 
         public string DnsHost { get; set; }
 
+        const int CurrentPatchPolicyVersion = 2;
+
+        static bool HasPolicyVersion(Dictionary<string, object> selection, string key, int minimumVersion)
+        {
+            object raw;
+            if (!selection.TryGetValue(key, out raw)) return false;
+            if (raw is int) return (int)raw >= minimumVersion;
+            if (raw is long) return (long)raw >= minimumVersion;
+            return false;
+        }
+
         public bool PrepareAntigravityClient { get; set; }
 
         public bool BlockAntigravityUpdates { get; set; }
@@ -296,7 +314,8 @@ namespace DevProxyApp
 
             DnsHost = DnsProviders.MagicDnsHost;
 
-            PrepareAntigravityClient = true;
+            // External-only mode is the default; legacy binary patching is opt-in.
+            PrepareAntigravityClient = false;
 
             BlockAntigravityUpdates = false;
 
@@ -420,6 +439,7 @@ namespace DevProxyApp
                 sb.AppendFormat("  \"dns_host\": \"{0}\",\n", EscapeJson(DnsHost));
 
                 sb.AppendFormat("  \"prepare_antigravity_client\": {0},\n", PrepareAntigravityClient ? "true" : "false");
+                sb.AppendFormat("  \"patch_policy_version\": {0},\n", CurrentPatchPolicyVersion);
 
                 sb.AppendFormat("  \"block_antigravity_updates\": {0},\n", BlockAntigravityUpdates ? "true" : "false");
 
@@ -645,6 +665,11 @@ namespace DevProxyApp
             if (found && !string.IsNullOrEmpty(dnsHost)) DnsHost = dnsHost;
 
             PrepareAntigravityClient = GetJsonBool(selection, "prepare_antigravity_client", PrepareAntigravityClient);
+            if (!HasPolicyVersion(selection, "patch_policy_version", CurrentPatchPolicyVersion) && PrepareAntigravityClient)
+            {
+                Logger.Log("[Config] Переключено на новый внешний метод настройки запуска. Старый бинарный патч доступен под галкой «Использовать старый метод».");
+                PrepareAntigravityClient = false;
+            }
             BlockAntigravityUpdates = GetJsonBool(selection, "block_antigravity_updates", BlockAntigravityUpdates);
             DnsObfuscation = GetJsonBool(selection, "dns_obfuscation", DnsObfuscation);
 

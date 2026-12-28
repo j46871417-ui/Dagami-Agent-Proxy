@@ -173,6 +173,16 @@ class ResilienceChecks {
   Require(attempts==2,"TLS failure did not reach the reserve");
   ((TcpClient)result.GetType().GetField("Client",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(result)).Close();
   ((Stream)result.GetType().GetField("Stream",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(result)).Dispose();
+  transport.GetMethod("ResetHealth",flags).Invoke(null,null);
+  var bootstrapUri=new Uri(ManagedAccess.Bootstrap);
+  transport.GetMethod("RecordFailure",flags).Invoke(null,new object[]{bootstrapUri.Authority,"test-dns.dagami.ru"});
+  transport.GetMethod("RecordSuccess",flags).Invoke(null,new object[]{bootstrapUri.Authority,"150.241.83.174"});
+  var ordered=(string[])transport.GetMethod("OrderedCandidates",flags).Invoke(null,new object[]{bootstrapUri});
+  Require(ordered[0]=="150.241.83.174"&&ordered[ordered.Length-1]=="test-dns.dagami.ru","Gateway health ordering did not prefer winner and demote cooling endpoint");
+  transport.GetMethod("RecordSuccess",flags).Invoke(null,new object[]{bootstrapUri.Authority,"test-dns.dagami.ru"});
+  ordered=(string[])transport.GetMethod("OrderedCandidates",flags).Invoke(null,new object[]{bootstrapUri});
+  Require(ordered[0]=="test-dns.dagami.ru","Recovered gateway did not regain priority");
+  transport.GetMethod("ResetHealth",flags).Invoke(null,null);
   Console.WriteLine("PASS: unrestricted application, proxy-only keys, partial recovery, cleanup containment and TLS failover");
  }
  static void ControlTlsAndFallback() {

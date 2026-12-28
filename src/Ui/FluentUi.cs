@@ -362,6 +362,7 @@ namespace DevProxyApp
         private Label _fluentSubtitle;
         private Label _connectionSummary;
         private FluentButton _connectionAction;
+        private FluentButton _paidKeyAction;
         private LinkLabel _themeLink;
         private string _themeMode;
         private readonly List<FluentButton> _navigation = new List<FluentButton>();
@@ -463,7 +464,7 @@ namespace DevProxyApp
             FluentTheme.SetMode(_themeMode);
             DoubleBuffered = true;
             SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint, true);
-            Text = Brand.Name + " " + Brand.ReleaseTag + " · mod — приложения и подключения";
+            Text = Brand.Name + " " + Brand.ReleaseTag + " — приложения и подключения";
             Icon = Brand.LoadIcon();
             Font = new Font("Segoe UI", 10);
             ForeColor = FluentTheme.Text;
@@ -507,7 +508,7 @@ namespace DevProxyApp
             _themeLink.ContextMenuStrip = CreateThemeMenu();
             _themeLink.LinkClicked += (s,e) => _themeLink.ContextMenuStrip.Show(_themeLink, 0, _themeLink.Height);
             footer.Controls.Add(_themeLink);
-            _updateLink = new LinkLabel { Text = "Обновления\n"+Brand.ReleaseTag+" · mod", Size = new Size(168,38), AutoSize=false, Font=new Font("Segoe UI",9), LinkColor=FluentTheme.Muted, LinkBehavior=LinkBehavior.HoverUnderline, AccessibleName="Обновления GitHub; установлено "+Brand.ReleaseTag, Margin=new Padding(0,0,0,8) };
+            _updateLink = new LinkLabel { Text = "Обновления\n"+Brand.ReleaseTag, Size = new Size(168,38), AutoSize=false, Font=new Font("Segoe UI",9), LinkColor=FluentTheme.Muted, LinkBehavior=LinkBehavior.HoverUnderline, AccessibleName="Обновления GitHub; установлено "+Brand.ReleaseTag, Margin=new Padding(0,0,0,8) };
             _updateLink.LinkClicked+=(sender,e)=>ExecuteNativeAction(OpenUpdates);
             footer.Controls.Add(_updateLink);
             var donate = new LinkLabel { Text = "Поддержать проект", AutoSize = true, LinkBehavior = LinkBehavior.HoverUnderline, LinkColor = FluentTheme.Accent, Margin = new Padding(0, 0, 0, 12), AccessibleName = "Как поддержать разработку Dagami" };
@@ -549,9 +550,10 @@ namespace DevProxyApp
             apps.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             apps.RowStyles.Add(new RowStyle(SizeType.Absolute, 226));
             var connection = new FluentHero { Dock = DockStyle.Fill, Padding = new Padding(16, 11, 16, 10), Margin = new Padding(0, 0, 0, 12) };
-            var connectionRows = new FluentLayout { Dock = DockStyle.Fill, BackColor = Color.Transparent, ColumnCount = 3, RowCount = 6, Margin = Padding.Empty };
+            var connectionRows = new FluentLayout { Dock = DockStyle.Fill, BackColor = Color.Transparent, ColumnCount = 4, RowCount = 6, Margin = Padding.Empty };
             connectionRows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 75));
             connectionRows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            connectionRows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 212));
             connectionRows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 116));
             connectionRows.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
             connectionRows.RowStyles.Add(new RowStyle(SizeType.Absolute, 23));
@@ -569,13 +571,29 @@ namespace DevProxyApp
             connectionRows.Controls.Add(connectionCaption, 1, 0);
             _connectionSummary = new Label { Dock = DockStyle.Fill, ForeColor = Color.White, Font = new Font("Segoe UI", 10), BackColor = Color.Transparent, Margin = Padding.Empty, Text = "Параметры маршрута", AutoEllipsis = true };
             connectionRows.Controls.Add(_connectionSummary, 1, 1);
+            _paidKeyAction = new FluentButton {
+                Name = "HomePaidKeyButton",
+                Text = "Подключить по ключу",
+                Dock = DockStyle.Fill,
+                Margin = new Padding(8, 3, 0, 3),
+                AccessibleName = "Подключить платный прокси по ключу, коду private.dagami.best или персональной ссылке"
+            };
+            var paidKeyTip = new ToolTip();
+            paidKeyTip.SetToolTip(_paidKeyAction, "Ключ DAGAMI1-, код кабинета private.dagami.best или ссылка https://dgmp_…@private.dagami.best:443");
+            _paidKeyAction.Disposed += (sender, e) => paidKeyTip.Dispose();
+            _paidKeyAction.Click += (sender, e) => {
+                if (_preview || _nativeBusy || _routeChangeInProgress || _updatePreparing) return;
+                ExecuteNativeAction(() => OpenManagedKey(true));
+            };
+            connectionRows.Controls.Add(_paidKeyAction, 2, 0);
+            connectionRows.SetRowSpan(_paidKeyAction, 2);
             _connectionAction = new FluentButton { Text = "Настройки", Dock = DockStyle.Fill, Margin = new Padding(8, 3, 0, 3), AccessibleName = "Открыть настройки подключения" };
             _connectionAction.Click += (sender, e) => ShowFluentPage(1);
-            connectionRows.Controls.Add(_connectionAction, 2, 0);
+            connectionRows.Controls.Add(_connectionAction, 3, 0);
             connectionRows.SetRowSpan(_connectionAction, 2);
             var automaticControls = BuildAutomaticAiControls();
             connectionRows.Controls.Add(automaticControls, 1, 2);
-            connectionRows.SetColumnSpan(automaticControls, 2);
+            connectionRows.SetColumnSpan(automaticControls, 3);
             _autoAiStatus = new LinkLabel { Name = "AutomaticAiStatus", Dock = DockStyle.Fill, AutoEllipsis = true,
                 BackColor = Color.Transparent, ForeColor = Color.FromArgb(233, 240, 255), LinkColor = Color.FromArgb(233, 240, 255),
                 Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleLeft };
@@ -586,11 +604,11 @@ namespace DevProxyApp
             _autoAiStatus.Disposed += (sender, e) => automaticStatusTip.Dispose();
             var recoveryToggle=BuildAutomaticRecoveryControls();
             connectionRows.Controls.Add(recoveryToggle, 1, 3);
-            connectionRows.SetColumnSpan(recoveryToggle, 2);
+            connectionRows.SetColumnSpan(recoveryToggle, 3);
             connectionRows.Controls.Add(BuildRouteReadiness(), 1, 4);
-            connectionRows.SetColumnSpan(_routeReadinessRow, 2);
+            connectionRows.SetColumnSpan(_routeReadinessRow, 3);
             connectionRows.Controls.Add(_autoAiStatus, 1, 5);
-            connectionRows.SetColumnSpan(_autoAiStatus, 2);
+            connectionRows.SetColumnSpan(_autoAiStatus, 3);
             connection.Controls.Add(connectionRows); apps.Controls.Add(connection, 0, 0);
             var tools = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
             var addMenu=new ContextMenuStrip();
@@ -613,7 +631,21 @@ namespace DevProxyApp
                 }
                 SyncSelectedAntigravityUpdateBlock();
             };
-            // _blockAntigravityUpdates is added to optionsRow inside actionRows below
+            _prepareAntigravity = new CheckBox { Name = "LegacyPatchCheckBox", Text = "Использовать старый метод", AutoSize = true, Checked = ConfigManager.Instance.PrepareAntigravityClient, Margin = new Padding(16, 3, 0, 0), AccessibleName = "Использовать старый метод (бинарный патч Antigravity)" };
+            _prepareAntigravity.CheckedChanged += (s, e) => {
+                if (_updatingLegacyPatch || _preview) return;
+                try { ConfigManager.Instance.ChangeConnection(cfg => cfg.PrepareAntigravityClient = _prepareAntigravity.Checked); }
+                catch (Exception error) {
+                    _updatingLegacyPatch = true; _prepareAntigravity.Checked = ConfigManager.Instance.PrepareAntigravityClient; _updatingLegacyPatch = false;
+                    MessageBox.Show(this, error.Message, "Параметры", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                if (_appFeedback != null) _appFeedback.Text = ConfigManager.Instance.PrepareAntigravityClient
+                    ? "Включён старый метод: бинарный патч совместимых версий Antigravity."
+                    : "Включён новый внешний метод: правятся только ярлыки, конфиги и обёртки CLI.";
+                QueueClientStatus(true);
+                UpdateAppActionState();
+            };
+            // _blockAntigravityUpdates and _prepareAntigravity are added to optionsRow inside actionRows below
             Disposed+=(sender,e)=>addMenu.Dispose();
             apps.Controls.Add(tools, 0, 1);
 
@@ -675,12 +707,13 @@ namespace DevProxyApp
             status.Controls.Add(_appRouteStatus, 1, 0);
             status.Controls.Add(_appModelStatus, 2, 0);
             actionRows.Controls.Add(status, 0, 2);
-            var optionsRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
+            var optionsRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoSize = true, Margin = Padding.Empty };
 
 
 
             _blockAntigravityUpdates.Margin = new Padding(0, 3, 0, 0);
             optionsRow.Controls.Add(_blockAntigravityUpdates);
+            optionsRow.Controls.Add(_prepareAntigravity);
             actionRows.Controls.Add(optionsRow, 0, 3);
             _shortcutState = new Label { Name = "ShortcutStateLabel", Dock = DockStyle.Fill, ForeColor = FluentTheme.Text,
                 AccessibleName = "Состояние ярлыков или команды запуска", AutoEllipsis=true, Margin = new Padding(0, 2, 0, 0) };
@@ -700,7 +733,8 @@ namespace DevProxyApp
             actionRows.Controls.Add(_appFeedback, 0, 7);
             // Give the list back the rows used only for optional settings and results.
             Action fitAppCard=()=>{
-                int options=_blockAntigravityUpdates.Visible?22:0;
+                bool hasOptions=_blockAntigravityUpdates.Visible||(_prepareAntigravity!=null&&_prepareAntigravity.Visible);
+                int options=hasOptions?Math.Max(22,optionsRow.GetPreferredSize(new Size(Math.Max(200,actionRows.ClientSize.Width),0)).Height):0;
                 int preparation=string.IsNullOrEmpty(_clientPreparationStatus.Text)?0:20;
                 int feedback=string.IsNullOrEmpty(_appFeedback.Text)?0:20;
                 actionRows.RowStyles[3].Height=options;
@@ -708,6 +742,8 @@ namespace DevProxyApp
                 apps.RowStyles[3].Height=164+options+preparation+feedback;
             };
             _blockAntigravityUpdates.VisibleChanged+=(sender,e)=>fitAppCard();
+            _prepareAntigravity.VisibleChanged+=(sender,e)=>fitAppCard();
+            actionRows.SizeChanged+=(sender,e)=>fitAppCard();
             _clientPreparationStatus.TextChanged+=(sender,e)=>fitAppCard();
             _appFeedback.TextChanged+=(sender,e)=>fitAppCard();
             fitAppCard();

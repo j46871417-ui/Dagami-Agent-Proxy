@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -13,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -47,12 +50,13 @@ type exitRoute struct {
 	foreign bool
 }
 type routePool struct {
-	mu         sync.Mutex
-	routes     []*exitRoute
-	source     net.IP
-	healthFile string
-	configFile string
-	configRaw  string
+	mu             sync.Mutex
+	routes         []*exitRoute
+	subscriberPins map[string]string
+	source         net.IP
+	healthFile     string
+	configFile     string
+	configRaw      string
 }
 
 var serviceProbes = map[string][]struct {
@@ -210,22 +214,61 @@ func (p *routePool) candidates(service string, now time.Time) []*exitRoute {
 	}
 	return selected
 }
-func (p *routePool) Dial(ctx context.Context, login, target string) (net.Conn, int) {
-	_ = login // Route priority stays stable for each service until its health changes.
-	for _, route := range p.candidates(serviceFor(target), time.Now()) {
-		privateRoute := strings.HasPrefix(route.spec.Name, "paid_") && !route.spec.Public && route.spec.Proxy != "" && route.spec.RequireForeign
-		if managed.PaidPool(ctx) != privateRoute {
-			continue
+func isPrivatePaidRoute(route *exitRoute) bool {
+	return strings.HasPrefix(route.spec.Name, "paid_") && !route.spec.Public && route.spec.Proxy != "" && route.spec.RequireForeign
+}
+
+func (p *routePool) orderedForSubscriber(candidates []*exitRoute, paid bool, login string) []*exitRoute {
+	filtered := make([]*exitRoute, 0, len(candidates))
+	for _, route := range candidates {
+		if paid == isPrivatePaidRoute(route) {
+			filtered = append(filtered, route)
 		}
+	}
+	if !paid || login == "" || len(filtered) <= 1 {
+		return filtered
+	}
+	p.mu.Lock()
+	pinned := ""
+	if p.subscriberPins != nil {
+		pinned = p.subscriberPins[login]
+	}
+	p.mu.Unlock()
+
+	sort.SliceStable(filtered, func(i, j int) bool {
+		ip := pinned != "" && filtered[i].spec.Name == pinned
+		jp := pinned != "" && filtered[j].spec.Name == pinned
+		if ip != jp {
+			return ip
+		}
+		hi := sha256.Sum256([]byte("dagami-paid-sub:" + login + ":" + filtered[i].spec.Name))
+		hj := sha256.Sum256([]byte("dagami-paid-sub:" + login + ":" + filtered[j].spec.Name))
+		return bytes.Compare(hi[:], hj[:]) > 0
+	})
+	return filtered
+}
+
+func (p *routePool) Dial(ctx context.Context, login, target string) (net.Conn, int) {
+	paid := managed.PaidPool(ctx)
+	service := serviceFor(target)
+	for _, route := range p.orderedForSubscriber(p.candidates(service, time.Now()), paid, login) {
 		attempt, cancel := context.WithTimeout(ctx, 4*time.Second)
 		conn, err := p.connect(attempt, route, target)
 		cancel()
 		if err == nil {
 			conn.SetDeadline(time.Time{})
+			if paid && login != "" {
+				p.mu.Lock()
+				if p.subscriberPins == nil {
+					p.subscriberPins = map[string]string{}
+				}
+				p.subscriberPins[login] = route.spec.Name
+				p.mu.Unlock()
+			}
 			return conn, http.StatusOK
 		}
 		p.mu.Lock()
-		route.health[serviceFor(target)] = updateHealth(route.health[serviceFor(target)], err, 0, time.Now())
+		route.health[service] = updateHealth(route.health[service], err, 0, time.Now())
 		p.mu.Unlock()
 	}
 	return nil, http.StatusServiceUnavailable

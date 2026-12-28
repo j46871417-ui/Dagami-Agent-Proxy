@@ -287,6 +287,8 @@ class LocalUiChecks {
     autoService.SelectedItem="Все сервисы";
     var logo=(PictureBox)pages[0].Controls.Find("DagamiHomeMark",true)[0];
     Assert(logo.Visible&&logo.Width>=56&&logo.Image!=null,"The Dagami D mark is missing from the home preview");
+    var homePaidKey=pages[0].Controls.Find("HomePaidKeyButton",true);
+    Assert(homePaidKey.Length==1&&homePaidKey[0].Visible&&(homePaidKey[0].Text=="Подключить по ключу"||homePaidKey[0].Text=="Сменить платный ключ"),"Home paid key button is missing, hidden, or has unexpected text: "+(homePaidKey.Length>0?homePaidKey[0].Text:"<none>"));
     Call(form,"AutomaticAiFeedback","Gemini · Подключение активно · Подробности","Настройки сохранены.");
     var autoStatus=(LinkLabel)pages[0].Controls.Find("AutomaticAiStatus",true)[0];
     Assert(autoStatus.Visible&&autoStatus.LinkArea.Length>0&&((TextBox)Get(form,"_connectionFeedback")).Text=="Настройки сохранены.",

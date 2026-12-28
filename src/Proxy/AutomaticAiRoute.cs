@@ -722,10 +722,21 @@ namespace DevProxyApp {
        var failure=error as UpstreamConnectException;
       bool transient=error is TimeoutException||error is System.Net.Sockets.SocketException||error is ObjectDisposedException
        ||error is EndOfStreamException||failure!=null&&RetryableStatus(failure.Status);
-      if(!retry||!transient)return ProbeFailureLabel(error)+check.Host+" — "+error.Message;
+      if(!retry||!transient)return ProbeFailureLabel(error)+check.Host+" — "+FriendlyProbeError(error);
      }
     retry=false;
    }
+  }
+
+  internal static string FriendlyProbeError(Exception error) {
+   var socket=error as System.Net.Sockets.SocketException ?? error.InnerException as System.Net.Sockets.SocketException;
+   if(socket!=null&&(socket.SocketErrorCode==System.Net.Sockets.SocketError.Interrupted||socket.SocketErrorCode==System.Net.Sockets.SocketError.OperationAborted))
+    return "превышен тайм-аут проверки или соединение прервано.";
+   if(socket!=null&&socket.SocketErrorCode==System.Net.Sockets.SocketError.TimedOut)
+    return "превышен тайм-аут соединения.";
+   if(error is ObjectDisposedException)
+    return "превышен тайм-аут проверки.";
+   return error.Message;
   }
 
   internal static string ProbeFailureLabel(Exception error) {

@@ -13,6 +13,8 @@ namespace DevProxyApp
     {
         public string DohUrl { get; set; }
         public string ProxyUrl { get; set; }
+        public string FallbackProxyUrl { get; set; }
+        public string ExitSlot { get; set; }
         public string CabinetCode { get; set; }
         public string FetchedAtUtc { get; set; }
         public string LastStatus { get; set; }
@@ -24,23 +26,28 @@ namespace DevProxyApp
         public bool Ok { get; set; }
         public string DohUrl { get; set; }
         public string ProxyUrl { get; set; }
+        public string FallbackProxyUrl { get; set; }
+        public string ExitSlot { get; set; }
         public string Status { get; set; }
         public int DeviceCount { get; set; }
         public bool UsedDirectUrl { get; set; }
     }
 
     /// <summary>
-    /// Supports both direct personal DoH URLs and web-cabinet codes from https://private.dagami.best/.
+    /// Supports personal paid HTTPS proxy URLs, direct personal DoH URLs, and web-cabinet codes from https://private.dagami.best/.
     /// All secrets (cabinet code, personal DoH URL, proxy credentials) are protected with Windows DPAPI.
     /// </summary>
     public static class PrivateDagamiAccess
     {
         public const string BaseUrl = "https://private.dagami.best/";
+        public const string FallbackBaseUrl = "https://48.102.164.96/";
         public const string ProfileName = "Private Dagami (private.dagami.best)";
         static readonly Uri BaseUri = new Uri(BaseUrl);
+        static readonly Uri FallbackBaseUri = new Uri(FallbackBaseUrl);
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Dagami.PrivateBest.v1");
         static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "devproxy");
         static readonly string StoreFile = Path.Combine(Folder, "private-dagami.dat");
+        static readonly Regex Token43Regex = new Regex("^[A-Za-z0-9_-]{43}$", RegexOptions.CultureInvariant);
 
         static readonly Regex CsrfRegex = new Regex(
             "name\\s*=\\s*[\"']csrf[\"'][^>]*value\\s*=\\s*[\"']([^\"']+)[\"']",
@@ -75,15 +82,34 @@ namespace DevProxyApp
             string value = (raw ?? "").Trim();
             if (value.Length == 0) return false;
             if (ManagedAccess.IsAccessCode(value)) return false;
-            return IsDirectDohUrl(value) || LooksLikeCabinetCode(value);
+            return IsDirectPaidProxyUrl(value) || IsDirectDohUrl(value) || LooksLikeCabinetCode(value);
         }
 
-        public static bool IsDirectDohUrl(string raw)
+        public static bool IsDirectPaidProxyUrl(string raw)
         {
             string value = (raw ?? "").Trim();
             Uri u;
             if (!Uri.TryCreate(value, UriKind.Absolute, out u)) return false;
             if (!string.Equals(u.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.IsNullOrEmpty(u.UserInfo)) return false;
+            string path = u.AbsolutePath ?? "";
+            if (path.Length > 0 && path != "/") return false;
+            int colon = u.UserInfo.IndexOf(':');
+            if (colon <= 0 || colon >= u.UserInfo.Length - 1) return false;
+            string user = Uri.UnescapeDataString(u.UserInfo.Substring(0, colon));
+            string host = (u.IdnHost ?? "").ToLowerInvariant();
+            if (user.StartsWith("dgmp_", StringComparison.OrdinalIgnoreCase)) return true;
+            return host == "private.dagami.best" || host.EndsWith(".dagami.best") || host == "48.102.164.96";
+        }
+
+        public static bool IsDirectDohUrl(string raw)
+        {
+            string value = (raw ?? "").Trim();
+            if (IsDirectPaidProxyUrl(value)) return false;
+            Uri u;
+            if (!Uri.TryCreate(value, UriKind.Absolute, out u)) return false;
+            if (!string.Equals(u.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrEmpty(u.UserInfo)) return false;
             string host = (u.IdnHost ?? "").ToLowerInvariant();
             if (host == "private.dagami.best" || host.EndsWith(".dagami.best") || host == "dagami.best")
                 return true;
@@ -91,6 +117,16 @@ namespace DevProxyApp
                 host.IndexOf("dagami", StringComparison.OrdinalIgnoreCase) >= 0)
                 return true;
             return false;
+        }
+
+        internal static string SavedPaidProxyReserve()
+        {
+            var cfg = Load();
+            if (cfg == null || string.IsNullOrWhiteSpace(cfg.ProxyUrl)) return null;
+            Uri u;
+            if (!UpstreamProxyDiagnostics.TryParse(cfg.ProxyUrl.Trim(), out u) || u.Scheme != Uri.UriSchemeHttps)
+                return null;
+            return cfg.ProxyUrl.Trim();
         }
 
         public static bool LooksLikeCabinetCode(string raw)
@@ -160,9 +196,18 @@ namespace DevProxyApp
             Uri u;
             if (Uri.TryCreate(s, UriKind.Absolute, out u))
             {
-                if (u.AbsolutePath.Length > 14)
-                    return u.Scheme + "://" + u.Authority + "/…";
-                return u.Scheme + "://" + u.Authority + u.AbsolutePath;
+                string hostPart = u.IsDefaultPort ? u.Host : (u.Host + ":" + u.Port);
+                if (!string.IsNullOrEmpty(u.UserInfo))
+                {
+                    int colon = u.UserInfo.IndexOf(':');
+                    string user = colon > 0 ? Uri.UnescapeDataString(u.UserInfo.Substring(0, colon)) : "";
+                    hostPart = (user.Length > 0 ? (user + ":•••@") : "•••@") + hostPart;
+                }
+                string path = u.AbsolutePath ?? "";
+                bool safePath = path.Length == 0 || path == "/" || string.Equals(path, "/dns-query", StringComparison.OrdinalIgnoreCase);
+                if (!safePath || !string.IsNullOrEmpty(u.Query))
+                    return u.Scheme + "://" + hostPart + "/…";
+                return u.Scheme + "://" + hostPart + (path == "/" && !string.IsNullOrEmpty(u.UserInfo) ? "" : path);
             }
             if (s.Length <= 8) return "••••";
             return s.Substring(0, 4) + "…" + s.Substring(s.Length - 2);
@@ -172,10 +217,42 @@ namespace DevProxyApp
         {
             string input = (rawInput ?? "").Trim();
             if (string.IsNullOrEmpty(input))
-                return new PrivateDagamiResult { Ok = false, Status = "Введите код или DoH-ссылку с https://private.dagami.best/." };
+                return new PrivateDagamiResult { Ok = false, Status = "Введите код, персональный прокси или DoH-ссылку с https://private.dagami.best/." };
 
             PrivateDagamiResult res;
-            if (IsDirectDohUrl(input))
+            if (IsDirectPaidProxyUrl(input))
+            {
+                Uri proxyUri;
+                if (!Uri.TryCreate(input, UriKind.Absolute, out proxyUri))
+                    return new PrivateDagamiResult { Ok = false, Status = "Укажите корректный адрес HTTPS-прокси." };
+                int colon = proxyUri.UserInfo.IndexOf(':');
+                string pass = colon > 0 ? Uri.UnescapeDataString(proxyUri.UserInfo.Substring(colon + 1)) : "";
+                string doh = Token43Regex.IsMatch(pass) ? ("https://private.dagami.best/dns/" + pass) : "";
+                string fallback = "";
+                if (Token43Regex.IsMatch(pass) && !string.Equals(proxyUri.IdnHost, "48.102.164.96", StringComparison.OrdinalIgnoreCase))
+                    fallback = "https://" + proxyUri.UserInfo + "@48.102.164.96:443";
+                res = new PrivateDagamiResult
+                {
+                    Ok = true,
+                    ProxyUrl = input,
+                    FallbackProxyUrl = fallback,
+                    DohUrl = doh,
+                    DeviceCount = 1,
+                    UsedDirectUrl = true,
+                    Status = "Отдельный платный HTTPS-прокси сохранён и подключён."
+                };
+                Save(new PrivateDagamiConfig
+                {
+                    DohUrl = res.DohUrl,
+                    ProxyUrl = res.ProxyUrl,
+                    FallbackProxyUrl = res.FallbackProxyUrl,
+                    CabinetCode = "",
+                    FetchedAtUtc = DateTime.UtcNow.ToString("o"),
+                    LastStatus = res.Status,
+                    DeviceCount = 1
+                });
+            }
+            else if (IsDirectDohUrl(input))
             {
                 Uri dohUri;
                 if (!Uri.TryCreate(input, UriKind.Absolute, out dohUri) || dohUri.Scheme != "https")
@@ -191,6 +268,7 @@ namespace DevProxyApp
                 {
                     DohUrl = res.DohUrl,
                     ProxyUrl = "",
+                    FallbackProxyUrl = "",
                     CabinetCode = "",
                     FetchedAtUtc = DateTime.UtcNow.ToString("o"),
                     LastStatus = res.Status,
@@ -205,6 +283,8 @@ namespace DevProxyApp
                 {
                     DohUrl = res.DohUrl ?? "",
                     ProxyUrl = res.ProxyUrl ?? "",
+                    FallbackProxyUrl = res.FallbackProxyUrl ?? "",
+                    ExitSlot = res.ExitSlot ?? "",
                     CabinetCode = input,
                     FetchedAtUtc = DateTime.UtcNow.ToString("o"),
                     LastStatus = res.Status,
@@ -212,7 +292,7 @@ namespace DevProxyApp
                 });
             }
 
-            if (applyToConfig) ApplyToConfig(res.DohUrl, res.ProxyUrl);
+            if (applyToConfig) ApplyToConfig(res.DohUrl, res.ProxyUrl, res.FallbackProxyUrl);
             return res;
         }
 
@@ -220,7 +300,7 @@ namespace DevProxyApp
         {
             var cfg = Load();
             if (cfg == null)
-                return new PrivateDagamiResult { Ok = false, Status = "Сохраните код или DoH-ссылку private.dagami.best." };
+                return new PrivateDagamiResult { Ok = false, Status = "Сохраните код, прокси или DoH-ссылку private.dagami.best." };
             if (!string.IsNullOrWhiteSpace(cfg.CabinetCode))
             {
                 var refreshed = FetchFromCabinet(cfg.CabinetCode);
@@ -228,38 +308,51 @@ namespace DevProxyApp
                 {
                     cfg.DohUrl = !string.IsNullOrWhiteSpace(refreshed.DohUrl) ? refreshed.DohUrl : cfg.DohUrl;
                     cfg.ProxyUrl = !string.IsNullOrWhiteSpace(refreshed.ProxyUrl) ? refreshed.ProxyUrl : cfg.ProxyUrl;
+                    cfg.FallbackProxyUrl = !string.IsNullOrWhiteSpace(refreshed.FallbackProxyUrl) ? refreshed.FallbackProxyUrl : cfg.FallbackProxyUrl;
+                    cfg.ExitSlot = !string.IsNullOrWhiteSpace(refreshed.ExitSlot) ? refreshed.ExitSlot : cfg.ExitSlot;
                     cfg.FetchedAtUtc = DateTime.UtcNow.ToString("o");
                     cfg.LastStatus = refreshed.Status;
                     cfg.DeviceCount = refreshed.DeviceCount;
                     Save(cfg);
-                    if (applyToConfig) ApplyToConfig(cfg.DohUrl, cfg.ProxyUrl);
+                    if (applyToConfig) ApplyToConfig(cfg.DohUrl, cfg.ProxyUrl, cfg.FallbackProxyUrl);
                     return refreshed;
                 }
                 if (string.IsNullOrWhiteSpace(cfg.DohUrl) && string.IsNullOrWhiteSpace(cfg.ProxyUrl))
                     return refreshed;
             }
-            if (applyToConfig) ApplyToConfig(cfg.DohUrl, cfg.ProxyUrl);
+            if (applyToConfig) ApplyToConfig(cfg.DohUrl, cfg.ProxyUrl, cfg.FallbackProxyUrl);
             return new PrivateDagamiResult
             {
                 Ok = !string.IsNullOrWhiteSpace(cfg.DohUrl) || !string.IsNullOrWhiteSpace(cfg.ProxyUrl),
                 DohUrl = cfg.DohUrl,
                 ProxyUrl = cfg.ProxyUrl,
+                FallbackProxyUrl = cfg.FallbackProxyUrl,
+                ExitSlot = cfg.ExitSlot,
                 DeviceCount = cfg.DeviceCount,
                 Status = "Используются сохранённые адреса private.dagami.best."
             };
         }
 
-        public static void ApplyToConfig(string dohUrl, string proxyUrl)
+        public static void ApplyToConfig(string dohUrl, string proxyUrl, string fallbackProxyUrl = null)
         {
+            bool clearedLaunchRoute = false;
+            bool hasProxy = !string.IsNullOrWhiteSpace(proxyUrl);
             ConfigManager.Instance.ChangeConnection(cfg =>
             {
                 if (!string.IsNullOrWhiteSpace(dohUrl))
                 {
                     cfg.DnsHost = dohUrl.Trim();
-                    cfg.UseDagamiDns = true;
+                    // When a paid HTTPS proxy is active, tunnel AI domains through the proxy gateway
+                    // instead of bypassing it via local Smart-DNS resolution.
+                    cfg.UseDagamiDns = !hasProxy;
                     cfg.ActiveExternalDns = false;
                 }
-                if (!string.IsNullOrWhiteSpace(proxyUrl))
+                else if (hasProxy)
+                {
+                    cfg.UseDagamiDns = false;
+                    cfg.ActiveExternalDns = false;
+                }
+                if (hasProxy)
                 {
                     cfg.CustomProxy = proxyUrl.Trim();
                     cfg.LastProxy = proxyUrl.Trim();
@@ -270,15 +363,26 @@ namespace DevProxyApp
                 }
                 else
                 {
-                    // Smart DNS only mode: keep direct system route unless user explicitly set a proxy.
+                    // DoH-only private.dagami.best profile: disable any stale upstream proxy so
+                    // non-Smart-DNS traffic does not hit a dead previous gateway and return 502.
                     cfg.PublicProxySelected = false;
-                    if (string.IsNullOrWhiteSpace(cfg.SavedCustomProxy) || ApplicationRuntime.IsDirectProxyValue(cfg.SavedCustomProxy))
-                    {
-                        cfg.UseProxy = false;
-                        cfg.LastProxy = "direct";
-                    }
+                    cfg.ActiveAutomaticHttpsReserve = false;
+                    cfg.UseProxy = false;
+                    cfg.LastProxy = "direct";
                 }
+                clearedLaunchRoute = cfg.ClearAntigravityLaunchRouteInPlace();
             });
+            if (hasProxy && !string.IsNullOrWhiteSpace(fallbackProxyUrl))
+            {
+                string existingReserve = ConfigManager.Instance.AutomaticHttpsReserve;
+                if (string.IsNullOrWhiteSpace(existingReserve) || IsDirectPaidProxyUrl(existingReserve))
+                {
+                    try { ConfigManager.Instance.SaveAutomaticHttpsReserve(fallbackProxyUrl.Trim(), true); }
+                    catch (ArgumentException) { }
+                }
+            }
+            if (clearedLaunchRoute)
+                Logger.Log("[Antigravity] Сохранённый автоподбором маршрут сброшен после настройки private.dagami.best.");
         }
 
         public static PrivateDagamiResult FetchFromCabinet(string code)
@@ -287,6 +391,10 @@ namespace DevProxyApp
                 return new PrivateDagamiResult { Ok = false, Status = "Пустой код доступа private.dagami.best." };
 
             ManagedAccess.ConfigureControlTls();
+            PrivateDagamiResult apiRes;
+            if (TryConnectJsonApi(BaseUri, code.Trim(), out apiRes) || TryConnectJsonApi(FallbackBaseUri, code.Trim(), out apiRes))
+                return apiRes;
+
             var cookies = new CookieContainer();
             try
             {
@@ -417,19 +525,27 @@ namespace DevProxyApp
                 if (!Uri.TryCreate(candidate, UriKind.Absolute, out u)) continue;
                 string host = (u.IdnHost ?? "").ToLowerInvariant();
                 if (string.IsNullOrEmpty(host)) continue;
-                if (host == "private.dagami.best" || host == "dagami.best" || host.EndsWith(".apple.com") ||
-                    host.EndsWith("google.com") || host.EndsWith("mozilla.org") || host.EndsWith("brave.com") ||
-                    host.EndsWith("microsoft.com") || host.EndsWith("github.com") || host == "t.me")
+                if (((host == "private.dagami.best" || host == "dagami.best") && string.IsNullOrEmpty(u.UserInfo)) ||
+                    host.EndsWith(".apple.com") || host.EndsWith("google.com") || host.EndsWith("mozilla.org") ||
+                    host.EndsWith("brave.com") || host.EndsWith("microsoft.com") || host.EndsWith("github.com") || host == "t.me")
                     continue;
                 if (!string.IsNullOrEmpty(res.DohUrl) && string.Equals(candidate, res.DohUrl, StringComparison.OrdinalIgnoreCase))
                     continue;
-                if (candidate.IndexOf("/dns-query", StringComparison.OrdinalIgnoreCase) >= 0)
+                if (candidate.IndexOf("/dns-query", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    u.AbsolutePath.IndexOf("/dns/", StringComparison.OrdinalIgnoreCase) >= 0)
                     continue;
                 if (u.Scheme.StartsWith("socks", StringComparison.OrdinalIgnoreCase) ||
-                    u.Port != 80 && u.Port != 443 || u.UserInfo.Length > 0)
+                    (u.Port != 80 && u.Port != 443) || u.UserInfo.Length > 0)
                 {
-                    res.ProxyUrl = candidate;
-                    break;
+                    if (string.IsNullOrEmpty(res.ProxyUrl))
+                    {
+                        res.ProxyUrl = candidate;
+                    }
+                    else if (string.IsNullOrEmpty(res.FallbackProxyUrl) && !string.Equals(candidate, res.ProxyUrl, StringComparison.OrdinalIgnoreCase))
+                    {
+                        res.FallbackProxyUrl = candidate;
+                        break;
+                    }
                 }
             }
 
@@ -492,14 +608,45 @@ namespace DevProxyApp
             return plain.Length == 0 ? null : plain;
         }
 
+        static bool ShouldRetryWithoutSystemProxy(WebException ex)
+        {
+            if (ex == null) return false;
+            var resp = ex.Response as HttpWebResponse;
+            if (resp != null)
+            {
+                int code = (int)resp.StatusCode;
+                return code == 502 || code == 503 || code == 504 || code == 407;
+            }
+            return ex.Status == WebExceptionStatus.ConnectFailure ||
+                   ex.Status == WebExceptionStatus.ProxyNameResolutionFailure ||
+                   ex.Status == WebExceptionStatus.NameResolutionFailure ||
+                   ex.Status == WebExceptionStatus.Timeout ||
+                   ex.Status == WebExceptionStatus.SendFailure ||
+                   ex.Status == WebExceptionStatus.ReceiveFailure ||
+                   ex.Status == WebExceptionStatus.KeepAliveFailure ||
+                   ex.Status == WebExceptionStatus.ConnectionClosed;
+        }
+
         static string HttpGet(Uri url, CookieContainer cookies)
+        {
+            try { return HttpGetOnce(url, cookies, false); }
+            catch (WebException ex)
+            {
+                if (!ShouldRetryWithoutSystemProxy(ex)) throw;
+                using (ex.Response) { }
+                return HttpGetOnce(url, cookies, true);
+            }
+        }
+
+        static string HttpGetOnce(Uri url, CookieContainer cookies, bool bypassProxy)
         {
             var req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
+            if (bypassProxy) req.Proxy = null;
             req.CookieContainer = cookies;
             req.AllowAutoRedirect = true;
             req.MaximumAutomaticRedirections = 5;
-            req.Timeout = 10000;
+            req.Timeout = bypassProxy ? 10000 : 7000;
             req.ReadWriteTimeout = 10000;
             req.UserAgent = "DagamiAgentProxy/" + Brand.Version;
             using (var resp = (HttpWebResponse)req.GetResponse())
@@ -509,14 +656,26 @@ namespace DevProxyApp
 
         static string HttpPostForm(Uri url, string body, CookieContainer cookies)
         {
+            try { return HttpPostFormOnce(url, body, cookies, false); }
+            catch (WebException ex)
+            {
+                if (!ShouldRetryWithoutSystemProxy(ex)) throw;
+                using (ex.Response) { }
+                return HttpPostFormOnce(url, body, cookies, true);
+            }
+        }
+
+        static string HttpPostFormOnce(Uri url, string body, CookieContainer cookies, bool bypassProxy)
+        {
             var req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "POST";
+            if (bypassProxy) req.Proxy = null;
             req.ContentType = "application/x-www-form-urlencoded";
             req.CookieContainer = cookies;
             req.AllowAutoRedirect = true;
             req.MaximumAutomaticRedirections = 5;
             req.Referer = BaseUrl;
-            req.Timeout = 12000;
+            req.Timeout = bypassProxy ? 12000 : 8000;
             req.ReadWriteTimeout = 12000;
             req.UserAgent = "DagamiAgentProxy/" + Brand.Version;
             byte[] data = Encoding.UTF8.GetBytes(body);
@@ -536,6 +695,185 @@ namespace DevProxyApp
                     using (resp)
                     using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                         return ReadLimited(sr, 262144);
+                }
+                throw;
+            }
+        }
+
+        static bool TryConnectJsonApi(Uri baseUri, string code, out PrivateDagamiResult result)
+        {
+            result = null;
+            try
+            {
+                Uri apiUri = new Uri(baseUri, "api/client/connect");
+                string payload = new JavaScriptSerializer().Serialize(new Dictionary<string, string>
+                {
+                    { "code", code },
+                    { "device_name", "Dagami Agent Proxy Windows" }
+                });
+                int statusCode;
+                string rawJson = HttpPostJson(apiUri, payload, out statusCode);
+                if (string.IsNullOrWhiteSpace(rawJson)) return false;
+                var dict = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(rawJson);
+                if (dict == null) return false;
+                bool ok = dict.ContainsKey("ok") && dict["ok"] is bool && (bool)dict["ok"];
+                string dohUrl = dict.ContainsKey("doh_url") && dict["doh_url"] != null ? dict["doh_url"].ToString().Trim() : "";
+                string proxyUrl = dict.ContainsKey("proxy_url") && dict["proxy_url"] != null ? dict["proxy_url"].ToString().Trim() : "";
+                string fallbackUrl = dict.ContainsKey("fallback_proxy_url") && dict["fallback_proxy_url"] != null ? dict["fallback_proxy_url"].ToString().Trim() : "";
+                string exitSlot = dict.ContainsKey("exit_slot") && dict["exit_slot"] != null ? dict["exit_slot"].ToString().Trim() : "";
+                int devCount = 1;
+                if (dict.ContainsKey("device_count") && dict["device_count"] != null)
+                {
+                    int parsedCount;
+                    if (int.TryParse(dict["device_count"].ToString(), out parsedCount) && parsedCount > 0)
+                        devCount = parsedCount;
+                }
+                if (statusCode == 200 && ok && (!string.IsNullOrEmpty(proxyUrl) || !string.IsNullOrEmpty(dohUrl)))
+                {
+                    string status = "Подключено к private.dagami.best";
+                    if (!string.IsNullOrEmpty(proxyUrl) && !string.IsNullOrEmpty(exitSlot))
+                        status += " (выделенный прокси " + exitSlot + " и DNS получены автоматически).";
+                    else if (!string.IsNullOrEmpty(proxyUrl) && !string.IsNullOrEmpty(dohUrl))
+                        status += " (DNS и прокси получены автоматически).";
+                    else if (!string.IsNullOrEmpty(proxyUrl))
+                        status += " (адрес прокси получен автоматически).";
+                    else
+                        status += " (DoH-адрес получен автоматически).";
+                    result = new PrivateDagamiResult
+                    {
+                        Ok = true,
+                        DohUrl = dohUrl,
+                        ProxyUrl = proxyUrl,
+                        FallbackProxyUrl = fallbackUrl,
+                        ExitSlot = exitSlot,
+                        DeviceCount = devCount,
+                        Status = status
+                    };
+                    return true;
+                }
+                if (statusCode == 403 && dict.ContainsKey("error") && dict["error"] != null)
+                {
+                    string err = dict["error"].ToString().Trim();
+                    if (!string.IsNullOrEmpty(err))
+                    {
+                        result = new PrivateDagamiResult { Ok = false, Status = "private.dagami.best: " + err };
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to next endpoint or HTML cabinet flow.
+            }
+            return false;
+        }
+
+        static string HttpPostJson(Uri url, string jsonBody, out int statusCode)
+        {
+            try { return HttpPostJsonOnce(url, jsonBody, false, out statusCode); }
+            catch (WebException ex)
+            {
+                if (!ShouldRetryWithoutSystemProxy(ex)) throw;
+                using (ex.Response) { }
+            }
+            try { return HttpPostJsonOnce(url, jsonBody, true, out statusCode); }
+            catch (WebException)
+            {
+                if (string.Equals(url.IdnHost, "private.dagami.best", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(url.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+                {
+                    return HttpPostJsonViaGateway(url, jsonBody, out statusCode);
+                }
+                throw;
+            }
+        }
+
+        static string HttpPostJsonViaGateway(Uri url, string jsonBody, out int statusCode)
+        {
+            statusCode = 0;
+            Uri gwUri = new Uri("https://private.dagami.best:443");
+            var conn = GatewayTransport.Open(gwUri, "Кабинет private.dagami.best", 9000);
+            try
+            {
+                conn.Client.ReceiveTimeout = 9000;
+                conn.Client.SendTimeout = 9000;
+                byte[] bodyBytes = Encoding.UTF8.GetBytes(jsonBody);
+                string reqHead =
+                    "POST " + url.PathAndQuery + " HTTP/1.1\r\n" +
+                    "Host: " + url.IdnHost + "\r\n" +
+                    "User-Agent: DagamiAgentProxy/" + Brand.Version + "\r\n" +
+                    "Content-Type: application/json\r\n" +
+                    "Accept: application/json\r\n" +
+                    "Content-Length: " + bodyBytes.Length + "\r\n" +
+                    "Connection: close\r\n\r\n";
+                byte[] headBytes = Encoding.ASCII.GetBytes(reqHead);
+                conn.Stream.Write(headBytes, 0, headBytes.Length);
+                conn.Stream.Write(bodyBytes, 0, bodyBytes.Length);
+                conn.Stream.Flush();
+
+                using (var ms = new MemoryStream())
+                {
+                    byte[] buf = new byte[4096];
+                    int r;
+                    while (ms.Length < 65536 && (r = conn.Stream.Read(buf, 0, buf.Length)) > 0)
+                        ms.Write(buf, 0, r);
+                    string rawResp = Encoding.UTF8.GetString(ms.ToArray());
+                    int sep = rawResp.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                    if (sep < 0) return "";
+                    string head = rawResp.Substring(0, sep);
+                    string payload = rawResp.Substring(sep + 4);
+                    string firstLine = head.Split(new[] { "\r\n" }, StringSplitOptions.None)[0];
+                    string[] parts = firstLine.Split(' ');
+                    if (parts.Length >= 2) int.TryParse(parts[1], out statusCode);
+                    int braceStart = payload.IndexOf('{');
+                    int braceEnd = payload.LastIndexOf('}');
+                    if (braceStart >= 0 && braceEnd >= braceStart)
+                        return payload.Substring(braceStart, braceEnd - braceStart + 1);
+                    return payload;
+                }
+            }
+            finally
+            {
+                try { conn.Stream.Dispose(); } catch { }
+                try { conn.Client.Close(); } catch { }
+            }
+        }
+
+        static string HttpPostJsonOnce(Uri url, string jsonBody, bool bypassProxy, out int statusCode)
+        {
+            statusCode = 0;
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "POST";
+            if (bypassProxy) req.Proxy = null;
+            req.ContentType = "application/json";
+            req.Accept = "application/json";
+            req.AllowAutoRedirect = false;
+            req.Timeout = bypassProxy ? 10000 : 7000;
+            req.ReadWriteTimeout = 10000;
+            req.UserAgent = "DagamiAgentProxy/" + Brand.Version;
+            byte[] data = Encoding.UTF8.GetBytes(jsonBody);
+            req.ContentLength = data.Length;
+            using (var os = req.GetRequestStream()) os.Write(data, 0, data.Length);
+            try
+            {
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    statusCode = (int)resp.StatusCode;
+                    return ReadLimited(sr, 32768);
+                }
+            }
+            catch (WebException ex)
+            {
+                var resp = ex.Response as HttpWebResponse;
+                if (resp != null && ((int)resp.StatusCode == 400 || (int)resp.StatusCode == 401 || (int)resp.StatusCode == 403 || (int)resp.StatusCode == 422))
+                {
+                    using (resp)
+                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        statusCode = (int)resp.StatusCode;
+                        return ReadLimited(sr, 32768);
+                    }
                 }
                 throw;
             }

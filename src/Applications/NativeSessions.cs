@@ -144,16 +144,18 @@ namespace DevProxyApp
 
         public static List<string> Apply(AppTarget target, string manager, IEnumerable<string> folders, NativeShortcuts shortcuts, string proxyUrl, out string summary, bool autoCreateShortcut = true) {
             if (target == null || !target.IsInstalled) throw new InvalidOperationException("Приложение не найдено.");
+            bool useLegacyPatch = ConfigManager.Instance.PrepareAntigravityClient;
             if(NativeCliApps.UsesCommandShim(target)) {
                 Dictionary<string,string> snapshot = null;
                 string preparation = "";
                 try {
-                    if (AntigravityIntegration.Supports(target.ExePath)) {
+                    if (useLegacyPatch && AntigravityIntegration.Supports(target.ExePath)) {
                         snapshot = AntigravityIntegration.Snapshot(target.ExePath);
                         preparation = AntigravityIntegration.PrepareClient(target.ExePath).Message;
                     }
                     string shim=NativeCliApps.Current.Enable(target,manager);
-                    summary="Команда «"+NativeCliApps.CommandName(target)+"» настроена через прокси. Полностью перезапустите терминал." + (preparation.Length > 0 ? "\r\n" + preparation : " Исходный CLI не изменялся.");
+                    summary="Команда «"+NativeCliApps.CommandName(target)+"» настроена через прокси (обёртка: "+Path.GetDirectoryName(shim)+"). Полностью перезапустите терминал." +
+                        (preparation.Length > 0 ? "\r\n" + preparation : " Внешний режим: исходные файлы CLI не изменялись.");
                     return new List<string>{shim};
                 } catch { if (snapshot != null) AntigravityIntegration.Rollback(snapshot); throw; }
             }
@@ -161,6 +163,7 @@ namespace DevProxyApp
             bool binaryPrepared=false, binaryComplete=false, binaryChanged=false;
             string binaryMessage = null;
             bool antigravity = AntigravityIntegration.IsIde(target.ExePath);
+            bool runLegacyBinary = useLegacyPatch && antigravity;
 
             string configResult = null;
             var configBefore=new Dictionary<string,byte[]>();
@@ -177,7 +180,7 @@ namespace DevProxyApp
             }
 
                 var paths = shortcuts.EnablePrepared(target, manager, folders, () => {
-                    if (!antigravity) return;
+                    if (!runLegacyBinary) return;
                     try { before = AntigravityIntegration.Snapshot(target.ExePath); }
                     catch(UnsupportedAntigravityBinaryException) { before=null; }
                     // Unexpected write/verification failures still enter the guarded
@@ -198,11 +201,15 @@ namespace DevProxyApp
                 parts.Add("ярлыков: " + paths.Count);
                 if(shortcuts.SkippedReadOnlyLinks>0)parts.Add("недоступных ярлыков пропущено: "+shortcuts.SkippedReadOnlyLinks+"; используйте настроенную пользовательскую копию");
                 if (!string.IsNullOrEmpty(configResult)) parts.Add(configResult);
-                if (antigravity && binaryPrepared) parts.Add(binaryComplete ? "бинарная подготовка проверена" : "бинарная подготовка частичная; проверьте отчёт");
+                if (runLegacyBinary && binaryPrepared) parts.Add(binaryComplete ? "бинарная подготовка проверена" : "бинарная подготовка частичная; проверьте отчёт");
                 if (AppProxyPolicy.IsGemini(target)) parts.Add("ярлыки Gemini и его лаунчера, прокси для Chromium, WebView2 и Qt");
-                summary = "Готово (" + string.Join(", ", parts.ToArray()) + "). Запускайте приложение привычным ярлыком.";
-                if(antigravity && !binaryPrepared)summary="Прокси и ярлыки настроены: "+paths.Count+". Бинарная подготовка пропущена — несовместимые сигнатуры, backend не изменялся. Проверьте вход и модели в Antigravity.";
-                if (antigravity && !string.IsNullOrEmpty(binaryMessage)) summary += "\r\n" + binaryMessage;
+                if (antigravity && !useLegacyPatch)
+                    summary = "Внешний метод: готово (" + string.Join(", ", parts.ToArray()) + "). Файлы приложения не изменялись; запускайте приложение привычным ярлыком.";
+                else {
+                    summary = "Готово (" + string.Join(", ", parts.ToArray()) + "). Запускайте приложение привычным ярлыком.";
+                    if(runLegacyBinary && !binaryPrepared)summary="Прокси и ярлыки настроены: "+paths.Count+". Бинарная подготовка пропущена — несовместимые сигнатуры, backend не изменялся. Проверьте вход и модели в Antigravity.";
+                    if (runLegacyBinary && !string.IsNullOrEmpty(binaryMessage)) summary += "\r\n" + binaryMessage;
+                }
                 if(antigravity&&shortcuts.SkippedReadOnlyLinks>0)summary+="\r\nНедоступные ярлыки остались без изменений; используйте настроенную пользовательскую копию.";
                 return paths;
             } catch (Exception error) {

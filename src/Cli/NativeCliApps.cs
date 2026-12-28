@@ -43,18 +43,36 @@ namespace DevProxyApp {
   readonly string root,bin,journal;
   readonly ICliPathEnvironment environment;
   static readonly byte[] Entropy=Encoding.UTF8.GetBytes("Dagami.CliApps.v1");
-  public static NativeCliApps Current {get{return new NativeCliApps(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DagamiAgentProxy","cli"),new WindowsCliPathEnvironment());}}
+  public static NativeCliApps Current {get{return new NativeCliApps(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DagamiAgentProxy","cli"),new WindowsCliPathEnvironment(),Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DagamiAgentProxy","shims"));}}
   public string BinDirectory {get{return bin;}}
-  public NativeCliApps(string directory,ICliPathEnvironment paths){root=Path.GetFullPath(directory);bin=Path.Combine(root,"bin");journal=Path.Combine(root,"state.dat");environment=paths;}
+  public NativeCliApps(string directory,ICliPathEnvironment paths):this(directory,paths,null){}
+  public NativeCliApps(string directory,ICliPathEnvironment paths,string binDirectory){root=Path.GetFullPath(directory);bin=string.IsNullOrWhiteSpace(binDirectory)?Path.Combine(root,"bin"):Path.GetFullPath(binDirectory);journal=Path.Combine(root,"state.dat");environment=paths;}
   static string Hash(byte[] data){using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(data)).Replace("-","");}
   static bool Same(string a,string b){return string.Equals(Path.GetFullPath(a),Path.GetFullPath(b),StringComparison.OrdinalIgnoreCase);}
   static void Atomic(string path,byte[] data){string tmp=Path.Combine(Path.GetDirectoryName(path),".dagami-"+Guid.NewGuid().ToString("N")+".tmp");try{File.WriteAllBytes(tmp,data);if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);}finally{if(File.Exists(tmp))File.Delete(tmp);}}
   CliAppState Load(){if(!File.Exists(journal))return new CliAppState();var state=new JavaScriptSerializer().Deserialize<CliAppState>(Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(journal),Entropy,DataProtectionScope.CurrentUser)));if(state==null||state.Apps==null)throw new InvalidDataException("Повреждён журнал CLI.");return state;}
   void Save(CliAppState state){Directory.CreateDirectory(root);Atomic(journal,ProtectedData.Protect(Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(state)),Entropy,DataProtectionScope.CurrentUser));}
   T Locked<T>(Func<T> action){using(var mutex=new Mutex(false,@"Local\Dagami.CliApps."+Hash(Encoding.UTF8.GetBytes(root.ToLowerInvariant())))){bool owns=false;try{try{owns=mutex.WaitOne(10000);}catch(AbandonedMutexException){owns=true;}if(!owns)throw new IOException("Другая операция CLI ещё выполняется.");return action();}finally{if(owns)mutex.ReleaseMutex();}}}
-  bool IsBin(string path){try{return Same(Environment.ExpandEnvironmentVariables(path.Trim().Trim('"')),bin);}catch{return false;}}
-  string WithoutBin(string path){var parts=new List<string>();foreach(string p in (path??"").Split(';'))if(!IsBin(p))parts.Add(p);return string.Join(";",parts.ToArray());}
-  bool HasBin(string path){foreach(string p in (path??"").Split(';'))if(IsBin(p))return true;return false;}
+  bool IsManagedShimDir(string path){
+   try{
+    string expanded=Environment.ExpandEnvironmentVariables(path.Trim().Trim('"'));
+    return Same(expanded,bin)||Same(expanded,Path.Combine(root,"bin"));
+   }catch{return false;}
+  }
+  bool IsManagedShimPath(CliAppRecord app){
+   if(app==null||string.IsNullOrEmpty(app.Shim)||string.IsNullOrEmpty(app.Command))return false;
+   return Same(app.Shim,Path.Combine(bin,app.Command+".exe"))||Same(app.Shim,Path.Combine(root,"bin",app.Command+".exe"));
+  }
+  string WithoutBin(string path){var parts=new List<string>();foreach(string p in (path??"").Split(';'))if(!IsManagedShimDir(p))parts.Add(p);return string.Join(";",parts.ToArray());}
+  bool PathContains(string path,string directory){
+   if(string.IsNullOrWhiteSpace(directory))return false;
+   foreach(string p in (path??"").Split(';')){
+    if(string.IsNullOrWhiteSpace(p))continue;
+    try{if(Same(Environment.ExpandEnvironmentVariables(p.Trim().Trim('"')),directory))return true;}catch{}
+   }
+   return false;
+  }
+  bool HasBin(string path){return PathContains(path,bin);}
   static bool Under(string path,string folder){return Path.GetFullPath(path).StartsWith(Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);}
   public static bool IsCli(AppTarget target){
    if(target==null||!target.IsInstalled)return false;
@@ -91,7 +109,7 @@ namespace DevProxyApp {
   }
   public string Enable(AppTarget target,string manager){return Locked(()=>{
    if(!UsesCommandShim(target))throw new InvalidOperationException("Для этого приложения используется ярлык, а не подмена команды.");
-   if(Under(target.ExePath,root))throw new InvalidOperationException("Выбран собственный CLI-запускатель. Добавьте исходный файл приложения.");
+   if(Under(target.ExePath,bin)||Under(target.ExePath,root))throw new InvalidOperationException("Выбран собственный CLI-запускатель. Добавьте исходный файл приложения.");
    string command=CommandName(target);
    if(!Regex.IsMatch(command,@"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z")||Array.Exists(new[]{"cmd","powershell","pwsh","node","python","git","dagami-proxy","dagamiagentproxy","devproxy"},x=>x.Equals(command,StringComparison.OrdinalIgnoreCase)))throw new InvalidOperationException("Нельзя подменять эту системную команду.");
    if(FindCommand(command,environment.MachinePath)!=null)throw new InvalidOperationException("Команда найдена в системном PATH, который имеет приоритет над пользовательским. Автоматическая настройка без изменения системного PATH невозможна; используйте запуск из Dagami.");
@@ -104,10 +122,16 @@ namespace DevProxyApp {
    if(state.Apps.Exists(x=>x.AppId!=target.Id&&x.Command.Equals(command,StringComparison.OrdinalIgnoreCase)))throw new InvalidOperationException("Команда уже назначена другому приложению.");
    if(old!=null&&!old.Command.Equals(command,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Имя команды изменилось. Сначала отмените прежнюю настройку.");
    string shim=Path.Combine(bin,command+".exe");
-   if(File.Exists(shim)&&(old==null||Hash(File.ReadAllBytes(shim))!=old.Hash))throw new InvalidOperationException("CLI-запускатель изменён вне Dagami. Файл не перезаписан.");
+   bool migratingOldShim=old!=null&&!string.IsNullOrEmpty(old.Shim)&&!Same(old.Shim,shim);
+   if(migratingOldShim){
+    if(!IsManagedShimPath(old))throw new InvalidDataException("Некорректный путь прежнего CLI-запускателя.");
+    if(File.Exists(old.Shim)&&Hash(File.ReadAllBytes(old.Shim))!=old.Hash)throw new InvalidOperationException("Прежний CLI-запускатель изменён вне Dagami. Файл не удалён.");
+   }
+   if(File.Exists(shim)&&(old==null||migratingOldShim||Hash(File.ReadAllBytes(shim))!=old.Hash))throw new InvalidOperationException("CLI-запускатель изменён вне Dagami. Файл не перезаписан.");
    // A missing managed file can be recreated from this verified runner; the
    // protected journal still identifies its original application and command.
    byte[] original=File.Exists(shim)?File.ReadAllBytes(shim):null,oldJournal=File.Exists(journal)?File.ReadAllBytes(journal):null;
+   byte[] superseded=migratingOldShim&&File.Exists(old.Shim)?File.ReadAllBytes(old.Shim):null;
    string userPath=environment.UserPath,processPath=environment.ProcessPath;
    Directory.CreateDirectory(bin);
    try{
@@ -117,25 +141,38 @@ namespace DevProxyApp {
     if(!HasBin(userPath))state.AddedPath=true;
     Save(state);
     environment.UserPath=bin+";"+WithoutBin(userPath);environment.ProcessPath=bin+";"+WithoutBin(processPath);environment.Notify();
-   }catch{if(original==null){if(File.Exists(shim))File.Delete(shim);}else Atomic(shim,original);if(oldJournal==null){if(File.Exists(journal))File.Delete(journal);}else Atomic(journal,oldJournal);environment.UserPath=userPath;environment.ProcessPath=processPath;throw;}
+    if(superseded!=null&&File.Exists(old.Shim))File.Delete(old.Shim);
+   }catch{
+    if(original==null){if(File.Exists(shim))File.Delete(shim);}else Atomic(shim,original);
+    if(superseded!=null&&!File.Exists(old.Shim))Atomic(old.Shim,superseded);
+    if(oldJournal==null){if(File.Exists(journal))File.Delete(journal);}else Atomic(journal,oldJournal);
+    environment.UserPath=userPath;environment.ProcessPath=processPath;throw;
+   }
    return shim;
   });}
   public int VerifiedCount(string id,out string issue){
-   issue=null;int count=0;foreach(var app in Load().Apps)if(app.AppId==id){count++;if(!Same(app.Shim,Path.Combine(bin,app.Command+".exe"))||!File.Exists(app.Shim)||Hash(File.ReadAllBytes(app.Shim))!=app.Hash)issue="CLI-запускатель удалён или изменён.";else if(!File.Exists(app.Original))issue="Исходный CLI удалён или перемещён.";else if(!HasBin(environment.UserPath))issue="Каталог CLI отсутствует в пользовательском PATH.";else{string first=FindCommand(app.Command,environment.UserPath);if(FindCommand(app.Command,environment.MachinePath)!=null||first==null||!Same(first,app.Shim))issue="Другая команда в PATH имеет приоритет перед CLI-запускателем.";}}
+   issue=null;int count=0;foreach(var app in Load().Apps)if(app.AppId==id){count++;if(!IsManagedShimPath(app)||!File.Exists(app.Shim)||Hash(File.ReadAllBytes(app.Shim))!=app.Hash)issue="CLI-запускатель удалён или изменён.";else if(!File.Exists(app.Original))issue="Исходный CLI удалён или перемещён.";else if(!PathContains(environment.UserPath,Path.GetDirectoryName(app.Shim)))issue="Каталог CLI отсутствует в пользовательском PATH.";else{string first=FindCommand(app.Command,environment.UserPath);if(FindCommand(app.Command,environment.MachinePath)!=null||first==null||!Same(first,app.Shim))issue="Другая команда в PATH имеет приоритет перед CLI-запускателем.";}}
    return count;
   }
   public List<string> Restore(string id){return Locked(()=>{
    var state=Load();var apps=state.Apps.FindAll(x=>x.AppId==id);var result=new List<string>();
-   foreach(var app in apps){if(!Same(app.Shim,Path.Combine(bin,app.Command+".exe")))throw new InvalidDataException("Некорректный путь CLI-запускателя.");if(File.Exists(app.Shim)&&Hash(File.ReadAllBytes(app.Shim))!=app.Hash)throw new InvalidOperationException("CLI-запускатель изменён вне Dagami. Откат остановлен.");}
+   foreach(var app in apps){if(!IsManagedShimPath(app))throw new InvalidDataException("Некорректный путь CLI-запускателя.");if(File.Exists(app.Shim)&&Hash(File.ReadAllBytes(app.Shim))!=app.Hash)throw new InvalidOperationException("CLI-запускатель изменён вне Dagami. Откат остановлен.");}
    byte[] oldJournal=File.Exists(journal)?File.ReadAllBytes(journal):null;string userPath=environment.UserPath,processPath=environment.ProcessPath;var removed=new Dictionary<string,byte[]>();
    try{foreach(var app in apps){if(File.Exists(app.Shim)){removed[app.Shim]=File.ReadAllBytes(app.Shim);File.Delete(app.Shim);}state.Apps.Remove(app);result.Add(app.Shim);}if(state.Apps.Count==0&&state.AddedPath){environment.UserPath=WithoutBin(userPath);environment.ProcessPath=WithoutBin(processPath);state.AddedPath=false;}Save(state);environment.Notify();}
    catch{foreach(var pair in removed)Atomic(pair.Key,pair.Value);if(oldJournal!=null)Atomic(journal,oldJournal);environment.UserPath=userPath;environment.ProcessPath=processPath;throw;}return result;
   });}
-  public static bool IsShimLocation(){string folder=Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);return Path.GetFileName(folder).Equals("bin",StringComparison.OrdinalIgnoreCase)&&File.Exists(Path.Combine(Path.GetDirectoryName(folder),"state.dat"));}
+  static string ResolveJournalRoot(string folder){
+   string name=Path.GetFileName(folder),parent=Path.GetDirectoryName(folder);
+   if(string.IsNullOrEmpty(parent))return null;
+   if(name.Equals("bin",StringComparison.OrdinalIgnoreCase)&&File.Exists(Path.Combine(parent,"state.dat")))return parent;
+   if(name.Equals("shims",StringComparison.OrdinalIgnoreCase)&&File.Exists(Path.Combine(parent,"cli","state.dat")))return Path.Combine(parent,"cli");
+   return null;
+  }
+  public static bool IsShimLocation(){string folder=Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);return ResolveJournalRoot(folder)!=null;}
   public int RefreshRunner(string runner,string backupDirectory=null){return Locked(()=>{
    var state=Load();if(state.Apps.Count==0)return 0;
    byte[] bytes=ConsoleRunnerBytes(runner);string next=Hash(bytes);var old=new Dictionary<string,byte[]>();
-   foreach(var app in state.Apps){if(!Same(app.Shim,Path.Combine(bin,app.Command+".exe"))||!File.Exists(app.Shim)||Hash(File.ReadAllBytes(app.Shim))!=app.Hash)throw new IOException("CLI-запускатель изменён: "+app.Command+". Обновление отменено.");old[app.Shim]=File.ReadAllBytes(app.Shim);}
+   foreach(var app in state.Apps){if(!IsManagedShimPath(app)||!File.Exists(app.Shim)||Hash(File.ReadAllBytes(app.Shim))!=app.Hash)throw new IOException("CLI-запускатель изменён: "+app.Command+". Обновление отменено.");old[app.Shim]=File.ReadAllBytes(app.Shim);}
    string backup=backupDirectory??Path.Combine(root,"backup-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(backup);byte[] journalBefore=File.ReadAllBytes(journal);File.WriteAllBytes(Path.Combine(backup,"state.dat"),journalBefore);foreach(var pair in old)File.WriteAllBytes(Path.Combine(backup,Path.GetFileName(pair.Key)),pair.Value);
    var changed=new List<string>();
    try{foreach(var app in state.Apps){if(Hash(File.ReadAllBytes(app.Shim))!=app.Hash)throw new IOException("CLI-запускатель изменился во время обновления.");Atomic(app.Shim,bytes);changed.Add(app.Shim);app.Hash=next;}Save(state);return changed.Count;}
@@ -155,8 +192,9 @@ namespace DevProxyApp {
   }
   public static bool TryRunShim(string[] args){
    string current=Process.GetCurrentProcess().MainModule.FileName,folder=Path.GetDirectoryName(current);
-   if(!Path.GetFileName(folder).Equals("bin",StringComparison.OrdinalIgnoreCase)||!File.Exists(Path.Combine(Path.GetDirectoryName(folder),"state.dat")))return false;
-   var store=new NativeCliApps(Path.GetDirectoryName(folder),new WindowsCliPathEnvironment());
+   string stateRoot=ResolveJournalRoot(folder);
+   if(stateRoot==null)return false;
+   var store=new NativeCliApps(stateRoot,new WindowsCliPathEnvironment(),folder);
    var app=store.Load().Apps.Find(x=>Same(x.Shim,current));
    if(app==null)throw new InvalidOperationException("Для этого CLI-запускателя нет сохранённой настройки. Повторите «Настроить запуск» в Dagami.");
    Program.ConfigureConsoleEncoding();

@@ -131,7 +131,7 @@ namespace DevProxyApp {
   }
   public static string Describe(AppTarget target) {
    switch(Kind(target)) {
-    case "vscode":return "Патч: настройки IDE, обычные ярлыки, Chromium и окружение дочерних процессов. Профиль аккаунта сохраняется.";
+    case "vscode":return "Внешний метод: settings.json, ярлыки (.lnk), флаги Chromium (--proxy-server) и переменные прокси (HTTP_PROXY/HTTPS_PROXY/NODE_USE_ENV_PROXY=1). Исполняемые файлы не меняются (старый бинарный патч включается отдельной галкой).";
     case "codex-desktop":return "Патч: ярлыки, Chromium и окружение backend. config.toml и настройки sandbox не меняются.";
     case "claude-desktop":return "Запуск: параметры Chromium и окружение. Для Cowork и удалённых коннекторов проверьте маршрут отдельно.";
     case "opencode-desktop":return "Патч: ярлыки, Electron/WebView2 по структуре установки и окружение backend. Старый фоновый сервер нужно закрыть. JSON-ключ proxy не добавляется.";
@@ -139,7 +139,7 @@ namespace DevProxyApp {
     case "jetbrains":return "Патч: proxy.settings.xml, JVM и ярлыки. Gradle/Maven/SSH могут иметь отдельные настройки.";
     case "git":return "Патч: отдельная команда dagami-git и HTTP(S)-окружение. Обычный git и глобальный .gitconfig сохраняются; SSH требует своей настройки.";
     case "terminal":return "Патч: ярлык терминала с окружением прокси для дочерних команд. Системные команды в PATH не заменяются.";
-    case "cli":return "Патч: команда CLI в пользовательском PATH и окружение прокси; параметры моделей и авторизации сохраняются.";
+    case "cli":return "Внешний метод: обёртка CLI в %LOCALAPPDATA%\\DagamiAgentProxy\\shims\\ и переменные прокси; исходные файлы CLI, параметры моделей и авторизации не меняются.";
     case "webview":return "Ярлыки и параметры WebView2/Chromium/Qt. Gemini использует отдельный мост с выбранным подключением. Доступность входа и чата проверяется отдельно.";
     default:return "Только управляемый запуск: ярлык и окружение HTTP(S). Файлы приложения и его настройки не меняются. Если программа игнорирует прокси, этот способ не перенаправит её трафик.";
    }

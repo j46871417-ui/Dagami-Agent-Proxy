@@ -27,12 +27,56 @@ func TestPrivateDagamiHelpersAndParser(t *testing.T) {
 	if got := MaskPrivateValue("https://private.dagami.best/dns-query/very-secret-token"); strings.Contains(got, "very-secret-token") {
 		t.Fatalf("MaskPrivateValue leaked secret token: %s", got)
 	}
+	if got := MaskPrivateValue("https://private.dagami.best/q/short99"); strings.Contains(got, "short99") {
+		t.Fatalf("MaskPrivateValue leaked short path token: %s", got)
+	}
+	if got := MaskPrivateValue("https://private.dagami.best/dns-query?key=sec123"); strings.Contains(got, "sec123") {
+		t.Fatalf("MaskPrivateValue leaked query token: %s", got)
+	}
+	if got := MaskPrivateValue("https://dns.dagami.ru/dns-query"); got != "https://dns.dagami.ru/dns-query" {
+		t.Fatalf("MaskPrivateValue altered public /dns-query path: %s", got)
+	}
 	if got := ExtractPrivateCsrf(`<form method="post" action="/login"><input type="hidden" name="csrf" value="tok42"></form>`); got != "tok42" {
 		t.Fatalf("unexpected csrf: %q", got)
 	}
 	parsed := ParsePrivateCabinetHTML(`<div class="device"><code>https://private.dagami.best/dns-query/tok99</code> socks5://proxy.example.net:1080</div>`)
 	if parsed.DohURL != "https://private.dagami.best/dns-query/tok99" || parsed.ProxyURL != "socks5://proxy.example.net:1080" || parsed.DeviceCount != 1 {
 		t.Fatalf("unexpected ParsePrivateCabinetHTML result: %+v", parsed)
+	}
+	paidTok := strings.Repeat("b", 43)
+	paidURL := "https://dgmp_7:" + paidTok + "@private.dagami.best:443"
+	if !IsDirectPaidProxyURL(paidURL) || IsDirectPrivateDohURL(paidURL) {
+		t.Fatalf("expected paid proxy URL classification for %s", paidURL)
+	}
+	if masked := MaskPrivateValue(paidURL); strings.Contains(masked, paidTok) || !strings.Contains(masked, "dgmp_7:•••@") {
+		t.Fatalf("MaskPrivateValue failed to mask paid proxy password: %s", masked)
+	}
+	paidHTML := ParsePrivateCabinetHTML(`<div class="device"><code>https://dgmp_7:` + paidTok + `@private.dagami.best:443</code> <code>https://dgmp_7:` + paidTok + `@48.102.164.96:443</code> <code>https://private.dagami.best/dns/` + paidTok + `</code></div>`)
+	if paidHTML.ProxyURL != paidURL || paidHTML.FallbackProxyURL != "https://dgmp_7:"+paidTok+"@48.102.164.96:443" || paidHTML.DohURL != "https://private.dagami.best/dns/"+paidTok {
+		t.Fatalf("unexpected ParsePrivateCabinetHTML paid result: %+v", paidHTML)
+	}
+}
+
+func TestPrivateDagamiClientConnectJSON(t *testing.T) {
+	paidTok := strings.Repeat("c", 43)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/client/connect", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":                 true,
+			"device_count":       2,
+			"exit_slot":          "paid_170_83_232_34",
+			"doh_url":            "https://private.dagami.best/dns/" + paidTok,
+			"proxy_url":          "https://dgmp_9:" + paidTok + "@private.dagami.best:443",
+			"fallback_proxy_url": "https://dgmp_9:" + paidTok + "@48.102.164.96:443",
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	res := FetchPrivateDagamiCabinet(context.Background(), srv.URL+"/", "PAID-CODE-999")
+	if !res.OK || res.ExitSlot != "paid_170_83_232_34" || res.ProxyURL == "" || res.FallbackProxyURL == "" {
+		t.Fatalf("unexpected JSON connect result: %+v", res)
 	}
 }
 

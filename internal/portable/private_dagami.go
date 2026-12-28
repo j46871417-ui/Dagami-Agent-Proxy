@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -28,12 +29,14 @@ const (
 )
 
 type PrivateDagamiConfig struct {
-	DohURL       string `json:"dohUrl,omitempty"`
-	ProxyURL     string `json:"proxyUrl,omitempty"`
-	CabinetCode  string `json:"cabinetCode,omitempty"`
-	FetchedAtUTC string `json:"fetchedAtUtc,omitempty"`
-	LastStatus   string `json:"lastStatus,omitempty"`
-	DeviceCount  int    `json:"deviceCount,omitempty"`
+	DohURL           string `json:"dohUrl,omitempty"`
+	ProxyURL         string `json:"proxyUrl,omitempty"`
+	FallbackProxyURL string `json:"fallbackProxyUrl,omitempty"`
+	ExitSlot         string `json:"exitSlot,omitempty"`
+	CabinetCode      string `json:"cabinetCode,omitempty"`
+	FetchedAtUTC     string `json:"fetchedAtUtc,omitempty"`
+	LastStatus       string `json:"lastStatus,omitempty"`
+	DeviceCount      int    `json:"deviceCount,omitempty"`
 }
 
 type privateDagamiStored struct {
@@ -44,12 +47,14 @@ type privateDagamiStored struct {
 }
 
 type PrivateDagamiResult struct {
-	OK            bool   `json:"ok"`
-	DohURL        string `json:"dohUrl,omitempty"`
-	ProxyURL      string `json:"proxyUrl,omitempty"`
-	Status        string `json:"status"`
-	DeviceCount   int    `json:"deviceCount,omitempty"`
-	UsedDirectURL bool   `json:"usedDirectUrl,omitempty"`
+	OK               bool   `json:"ok"`
+	DohURL           string `json:"dohUrl,omitempty"`
+	ProxyURL         string `json:"proxyUrl,omitempty"`
+	FallbackProxyURL string `json:"fallbackProxyUrl,omitempty"`
+	ExitSlot         string `json:"exitSlot,omitempty"`
+	Status           string `json:"status"`
+	DeviceCount      int    `json:"deviceCount,omitempty"`
+	UsedDirectURL    bool   `json:"usedDirectUrl,omitempty"`
 }
 
 var (
@@ -65,12 +70,37 @@ var (
 	privDeviceRx  = regexp.MustCompile(`(?i)class\s*=\s*["'][^"']*\bdevice\b[^"']*["']`)
 	privTagRx     = regexp.MustCompile(`<[^>]+>`)
 	privSpaceRx   = regexp.MustCompile(`\s+`)
+	privToken43Rx = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 )
+
+func IsDirectPaidProxyURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	u, err := url.Parse(s)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User == nil {
+		return false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return false
+	}
+	user := u.User.Username()
+	pass, hasPass := u.User.Password()
+	if !hasPass || pass == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.HasPrefix(user, "dgmp_") {
+		return true
+	}
+	return host == "private.dagami.best" || strings.HasSuffix(host, ".dagami.best") || host == "48.102.164.96"
+}
 
 func IsDirectPrivateDohURL(raw string) bool {
 	s := strings.TrimSpace(raw)
+	if IsDirectPaidProxyURL(s) {
+		return false
+	}
 	u, err := url.Parse(s)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
@@ -92,7 +122,7 @@ func LooksLikePrivateCabinetCode(raw string) bool {
 }
 
 func IsPrivateBestInput(raw string) bool {
-	return IsDirectPrivateDohURL(raw) || LooksLikePrivateCabinetCode(raw)
+	return IsDirectPaidProxyURL(raw) || IsDirectPrivateDohURL(raw) || LooksLikePrivateCabinetCode(raw)
 }
 
 func MaskPrivateValue(raw string) string {
@@ -101,10 +131,20 @@ func MaskPrivateValue(raw string) string {
 		return ""
 	}
 	if u, err := url.Parse(s); err == nil && u.Scheme != "" && u.Host != "" {
-		if len(u.Path) > 14 {
-			return u.Scheme + "://" + u.Host + "/…"
+		hostPart := u.Host
+		if u.User != nil {
+			user := u.User.Username()
+			if user != "" {
+				hostPart = user + ":•••@" + u.Host
+			} else {
+				hostPart = "•••@" + u.Host
+			}
 		}
-		return u.Scheme + "://" + u.Host + u.Path
+		safePath := u.Path == "" || u.Path == "/" || strings.EqualFold(u.Path, "/dns-query")
+		if !safePath || u.RawQuery != "" {
+			return u.Scheme + "://" + hostPart + "/…"
+		}
+		return u.Scheme + "://" + hostPart + u.Path
 	}
 	if len(s) <= 8 {
 		return "••••"
@@ -149,7 +189,7 @@ func ParsePrivateCabinetHTML(body string) PrivateDagamiResult {
 			continue
 		}
 		host := strings.ToLower(u.Hostname())
-		if host == "private.dagami.best" || host == "dagami.best" ||
+		if ((host == "private.dagami.best" || host == "dagami.best") && u.User == nil) ||
 			strings.HasSuffix(host, ".apple.com") || strings.HasSuffix(host, "google.com") ||
 			strings.HasSuffix(host, "mozilla.org") || strings.HasSuffix(host, "brave.com") ||
 			strings.HasSuffix(host, "microsoft.com") || strings.HasSuffix(host, "github.com") || host == "t.me" {
@@ -158,13 +198,17 @@ func ParsePrivateCabinetHTML(body string) PrivateDagamiResult {
 		if res.DohURL != "" && strings.EqualFold(cand, res.DohURL) {
 			continue
 		}
-		if strings.Contains(strings.ToLower(cand), "/dns-query") {
+		if strings.Contains(strings.ToLower(cand), "/dns-query") || strings.Contains(strings.ToLower(u.Path), "/dns/") {
 			continue
 		}
 		port := u.Port()
 		if strings.HasPrefix(strings.ToLower(u.Scheme), "socks") || (port != "" && port != "80" && port != "443") || u.User != nil {
-			res.ProxyURL = cand
-			break
+			if res.ProxyURL == "" {
+				res.ProxyURL = cand
+			} else if res.FallbackProxyURL == "" && !strings.EqualFold(cand, res.ProxyURL) {
+				res.FallbackProxyURL = cand
+				break
+			}
 		}
 	}
 	devs := len(privDeviceRx.FindAllString(decoded, -1))
@@ -227,15 +271,54 @@ func FetchPrivateDagamiCabinet(ctx context.Context, baseRaw, code string) Privat
 		return PrivateDagamiResult{Status: "Неверный адрес private.dagami.best."}
 	}
 	jar, _ := cookiejar.New(nil)
-	client := &http.Client{Jar: jar, Timeout: 12 * time.Second}
+	client := &http.Client{Jar: jar, Timeout: 8 * time.Second}
+	directDialer := &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}
+	directClient := &http.Client{
+		Jar:     jar,
+		Timeout: 14 * time.Second,
+		Transport: &http.Transport{
+			Proxy: nil,
+			DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
+				conn, derr := directDialer.DialContext(dctx, network, addr)
+				if derr == nil || !strings.EqualFold(addr, "private.dagami.best:443") {
+					return conn, derr
+				}
+				for _, fb := range []string{"195.209.211.194:443", "48.102.164.96:443"} {
+					if c2, err2 := directDialer.DialContext(dctx, network, fb); err2 == nil {
+						return c2, nil
+					}
+				}
+				return nil, derr
+			},
+		},
+	}
+	doReq := func(build func() (*http.Request, error)) (*http.Response, error) {
+		req, err := build()
+		if err != nil {
+			return nil, err
+		}
+		resp, err := client.Do(req)
+		if err == nil && resp.StatusCode != http.StatusBadGateway && resp.StatusCode != http.StatusServiceUnavailable && resp.StatusCode != http.StatusGatewayTimeout && resp.StatusCode != http.StatusProxyAuthRequired {
+			return resp, nil
+		}
+		if resp != nil {
+			resp.Body.Close()
+		}
+		req2, err2 := build()
+		if err2 != nil {
+			return nil, err
+		}
+		return directClient.Do(req2)
+	}
 
 	doGet := func(target *url.URL) (string, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("User-Agent", "DagamiAgentProxy/"+buildinfo.Version)
-		resp, err := client.Do(req)
+		resp, err := doReq(func() (*http.Request, error) {
+			req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+			if rerr == nil {
+				req.Header.Set("User-Agent", "DagamiAgentProxy/"+buildinfo.Version)
+			}
+			return req, rerr
+		})
 		if err != nil {
 			return "", err
 		}
@@ -244,14 +327,16 @@ func FetchPrivateDagamiCabinet(ctx context.Context, baseRaw, code string) Privat
 		return string(b), nil
 	}
 	doPost := func(target *url.URL, vals url.Values) (string, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), strings.NewReader(vals.Encode()))
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("Referer", baseURI.String())
-		req.Header.Set("User-Agent", "DagamiAgentProxy/"+buildinfo.Version)
-		resp, err := client.Do(req)
+		encoded := vals.Encode()
+		resp, err := doReq(func() (*http.Request, error) {
+			req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), strings.NewReader(encoded))
+			if rerr == nil {
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				req.Header.Set("Referer", baseURI.String())
+				req.Header.Set("User-Agent", "DagamiAgentProxy/"+buildinfo.Version)
+			}
+			return req, rerr
+		})
 		if err != nil {
 			return "", err
 		}
@@ -262,6 +347,59 @@ func FetchPrivateDagamiCabinet(ctx context.Context, baseRaw, code string) Privat
 			return string(b), fmt.Errorf("HTTP %d", resp.StatusCode)
 		}
 		return string(b), nil
+	}
+
+	type clientConnectResp struct {
+		OK               bool   `json:"ok"`
+		Error            string `json:"error"`
+		DeviceCount      int    `json:"device_count"`
+		ExitSlot         string `json:"exit_slot"`
+		DohURL           string `json:"doh_url"`
+		ProxyURL         string `json:"proxy_url"`
+		FallbackProxyURL string `json:"fallback_proxy_url"`
+	}
+	if apiURL, perr := baseURI.Parse("api/client/connect"); perr == nil {
+		reqBody, _ := json.Marshal(map[string]string{
+			"code":        code,
+			"device_name": "Dagami Agent Proxy",
+		})
+		apiResp, aerr := doReq(func() (*http.Request, error) {
+			req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, apiURL.String(), strings.NewReader(string(reqBody)))
+			if rerr == nil {
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("User-Agent", "DagamiAgentProxy/"+buildinfo.Version)
+			}
+			return req, rerr
+		})
+		if aerr == nil && apiResp != nil {
+			rawJSON, _ := io.ReadAll(io.LimitReader(apiResp.Body, 16384))
+			apiResp.Body.Close()
+			var cr clientConnectResp
+			if apiResp.StatusCode == http.StatusOK && json.Unmarshal(rawJSON, &cr) == nil && cr.OK && (cr.ProxyURL != "" || cr.DohURL != "") {
+				status := "Подключено к private.dagami.best"
+				if cr.ProxyURL != "" && cr.ExitSlot != "" {
+					status += " (выделенный прокси " + cr.ExitSlot + " и DNS получены автоматически)."
+				} else if cr.ProxyURL != "" && cr.DohURL != "" {
+					status += " (DNS и прокси получены автоматически)."
+				} else if cr.ProxyURL != "" {
+					status += " (адрес прокси получен автоматически)."
+				} else {
+					status += " (DoH-адрес получен автоматически)."
+				}
+				return PrivateDagamiResult{
+					OK:               true,
+					DohURL:           cr.DohURL,
+					ProxyURL:         cr.ProxyURL,
+					FallbackProxyURL: cr.FallbackProxyURL,
+					ExitSlot:         cr.ExitSlot,
+					DeviceCount:      cr.DeviceCount,
+					Status:           status,
+				}
+			}
+			if apiResp.StatusCode == http.StatusForbidden && json.Unmarshal(rawJSON, &cr) == nil && cr.Error != "" {
+				return PrivateDagamiResult{Status: "private.dagami.best: " + cr.Error}
+			}
+		}
 	}
 
 	landing, err := doGet(baseURI)
@@ -442,7 +580,27 @@ func (c *Controller) connectPrivateDagamiAt(ctx context.Context, baseURL, rawInp
 
 	var res PrivateDagamiResult
 	var cabinetCode string
-	if IsDirectPrivateDohURL(input) {
+	if IsDirectPaidProxyURL(input) {
+		u, _ := url.Parse(input)
+		pass, _ := u.User.Password()
+		doh := ""
+		fallback := ""
+		if privToken43Rx.MatchString(pass) {
+			doh = "https://private.dagami.best/dns/" + pass
+			if !strings.EqualFold(u.Hostname(), "48.102.164.96") {
+				fallback = "https://" + u.User.String() + "@48.102.164.96:443"
+			}
+		}
+		res = PrivateDagamiResult{
+			OK:               true,
+			ProxyURL:         input,
+			FallbackProxyURL: fallback,
+			DohURL:           doh,
+			DeviceCount:      1,
+			UsedDirectURL:    true,
+			Status:           "Отдельный платный HTTPS-прокси сохранён и подключён.",
+		}
+	} else if IsDirectPrivateDohURL(input) {
 		res = PrivateDagamiResult{
 			OK:            true,
 			DohURL:        input,
@@ -459,12 +617,14 @@ func (c *Controller) connectPrivateDagamiAt(ctx context.Context, baseURL, rawInp
 	}
 
 	cfg := PrivateDagamiConfig{
-		DohURL:       res.DohURL,
-		ProxyURL:     res.ProxyURL,
-		CabinetCode:  cabinetCode,
-		FetchedAtUTC: time.Now().UTC().Format(time.RFC3339),
-		LastStatus:   res.Status,
-		DeviceCount:  res.DeviceCount,
+		DohURL:           res.DohURL,
+		ProxyURL:         res.ProxyURL,
+		FallbackProxyURL: res.FallbackProxyURL,
+		ExitSlot:         res.ExitSlot,
+		CabinetCode:      cabinetCode,
+		FetchedAtUTC:     time.Now().UTC().Format(time.RFC3339),
+		LastStatus:       res.Status,
+		DeviceCount:      res.DeviceCount,
 	}
 	if err := SavePrivateDagamiConfig(dir, cfg); err != nil {
 		return res, err

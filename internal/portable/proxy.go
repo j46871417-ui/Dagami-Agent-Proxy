@@ -128,6 +128,15 @@ func StartBridge(raw string) (*Bridge, error) {
 	return (&Bridge{upstream: u}).start()
 }
 
+// DialUpstreamProxy connects to host:port through a validated upstream proxy URL
+// without allocating a local loopback listener.
+func DialUpstreamProxy(ctx context.Context, upstream *url.URL, host string, port int) (net.Conn, error) {
+	if upstream == nil {
+		return nil, errors.New("upstream proxy required")
+	}
+	return (&Bridge{upstream: upstream}).dial(ctx, host, port)
+}
+
 func (b *Bridge) parentContext() context.Context {
 	b.mu.Lock()
 	ctx := b.ctx
@@ -412,7 +421,8 @@ func (b *Bridge) dialOnce(ctx context.Context, host string, port int) (net.Conn,
 	endpoint := net.JoinHostPort(u.Hostname(), proxyPort(u))
 	var c net.Conn
 	var e error
-	if b.proof != nil {
+	isPaidBestGateway := u.Scheme == "https" && strings.EqualFold(u.Hostname(), "private.dagami.best") && proxyPort(u) == "443"
+	if b.proof != nil || isPaidBestGateway {
 		c, e = managed.DialGatewayUsing(ctx, "tcp", endpoint, "", b.dialer)
 	} else {
 		c, e = d.DialContext(ctx, "tcp", endpoint)
@@ -433,7 +443,7 @@ func (b *Bridge) dialOnce(ctx context.Context, host string, port int) (net.Conn,
 	if deadline, ok := ctx.Deadline(); ok {
 		c.SetDeadline(deadline)
 	}
-	if (u.Scheme == "https" || u.Scheme == "socks5s") && b.proof == nil {
+	if (u.Scheme == "https" || u.Scheme == "socks5s") && b.proof == nil && !isPaidBestGateway {
 		t := tls.Client(c, &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12})
 		if e = t.HandshakeContext(ctx); e != nil {
 			return nil, e

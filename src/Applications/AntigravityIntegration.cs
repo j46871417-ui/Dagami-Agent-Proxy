@@ -160,6 +160,19 @@ namespace DevProxyApp
             catch(InvalidDataException){return "Патч: не удалось проверить данные восстановления";}
             catch(Exception){return "Патч: не удалось проверить";}
         }
+        internal static string FormatPatchStatus(string rawStatus, bool useLegacyPatch, bool blockUpdates) {
+            if (rawStatus == null) return "";
+            string text = rawStatus;
+            if (!useLegacyPatch) {
+                if (rawStatus == "Патч: не применён" ||
+                    rawStatus == "Патч: версия или состояние не поддерживается" ||
+                    rawStatus == "Патч: backend не найден")
+                    text = "Патч: внешний режим (файлы приложения не меняются)";
+                else if (rawStatus.StartsWith("Патч: применён", StringComparison.OrdinalIgnoreCase))
+                    text += " · сейчас включён внешний режим";
+            }
+            return text + (blockUpdates ? " · Обновления через мост: блокируются" : " · Обновления через мост: разрешены");
+        }
         public static string RestoreClient(string executable) {
             return RestoreClient(executable, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         }
@@ -933,32 +946,41 @@ namespace DevProxyApp
         private static string ProbeHttp(string host,string path,string contentType,string body,int bridgePort,string headers,int timeout,out string location,System.Threading.CancellationToken token=default(System.Threading.CancellationToken))
         {
             token.ThrowIfCancellationRequested();
-            using (var client = new TcpClient())
-            using (token.Register(client.Close))
-            using (var deadline = timeout>0 ? new System.Threading.Timer(_=>client.Close(),null,timeout,System.Threading.Timeout.Infinite) : null) {
-                IAsyncResult connection = client.BeginConnect(IPAddress.Loopback, bridgePort, null, null);
-                using (connection.AsyncWaitHandle) {
-                    int signaled=System.Threading.WaitHandle.WaitAny(new[]{connection.AsyncWaitHandle,token.WaitHandle},3000);
-                    token.ThrowIfCancellationRequested();
-                    if(signaled==System.Threading.WaitHandle.WaitTimeout)throw new TimeoutException("Локальный мост не отвечает.");
-                    client.EndConnect(connection);
+            int timedOut=0;
+            try {
+                using (var client = new TcpClient())
+                using (token.Register(client.Close))
+                using (var deadline = timeout>0 ? new System.Threading.Timer(_=>{System.Threading.Interlocked.Exchange(ref timedOut,1);client.Close();},null,timeout,System.Threading.Timeout.Infinite) : null) {
+                    IAsyncResult connection = client.BeginConnect(IPAddress.Loopback, bridgePort, null, null);
+                    using (connection.AsyncWaitHandle) {
+                        int signaled=System.Threading.WaitHandle.WaitAny(new[]{connection.AsyncWaitHandle,token.WaitHandle},3000);
+                        token.ThrowIfCancellationRequested();
+                        if(signaled==System.Threading.WaitHandle.WaitTimeout)throw new TimeoutException("Локальный мост не отвечает.");
+                        client.EndConnect(connection);
+                    }
+                    client.ReceiveTimeout = 20000; client.SendTimeout = 10000;
+                    Stream stream = client.GetStream();
+                    byte[] connect = Encoding.ASCII.GetBytes("CONNECT " + host + ":443 HTTP/1.1\r\nHost: " + host + ":443\r\n\r\n");
+                    stream.Write(connect, 0, connect.Length);
+                    string detail; string status = Header(stream,out detail,out location);
+                    int connectStatus=HttpStatus(status);
+                    if (connectStatus!=200)
+                        throw new UpstreamConnectException(connectStatus,"CONNECT "+host+": мост вернул HTTP " + connectStatus + "."+
+                            (detail.Length>0?detail:" DNS или прокси не пропускает маршрут."));
+                    using (var tls = TlsDiagnostics.Connect(stream, host, "target-service")) {
+                        string requestHeaders=(body==null?"GET ":"POST ")+path+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n"+headers;
+                        if(body!=null)requestHeaders+="Content-Type: "+contentType+"\r\nContent-Length: "+Encoding.ASCII.GetByteCount(body)+"\r\n";
+                        byte[] request = Encoding.ASCII.GetBytes(requestHeaders+"\r\n"+body);
+                        tls.Write(request, 0, request.Length); tls.Flush();
+                        return Header(tls,out detail,out location);
+                    }
                 }
-                client.ReceiveTimeout = 20000; client.SendTimeout = 10000;
-                Stream stream = client.GetStream();
-                byte[] connect = Encoding.ASCII.GetBytes("CONNECT " + host + ":443 HTTP/1.1\r\nHost: " + host + ":443\r\n\r\n");
-                stream.Write(connect, 0, connect.Length);
-                string detail; string status = Header(stream,out detail,out location);
-                int connectStatus=HttpStatus(status);
-                if (connectStatus!=200)
-                    throw new UpstreamConnectException(connectStatus,"CONNECT "+host+": мост вернул HTTP " + connectStatus + "."+
-                        (detail.Length>0?detail:" DNS или прокси не пропускает маршрут."));
-                using (var tls = TlsDiagnostics.Connect(stream, host, "target-service")) {
-                    string requestHeaders=(body==null?"GET ":"POST ")+path+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n"+headers;
-                    if(body!=null)requestHeaders+="Content-Type: "+contentType+"\r\nContent-Length: "+Encoding.ASCII.GetByteCount(body)+"\r\n";
-                    byte[] request = Encoding.ASCII.GetBytes(requestHeaders+"\r\n"+body);
-                    tls.Write(request, 0, request.Length); tls.Flush();
-                    return Header(tls,out detail,out location);
-                }
+            } catch (Exception error) {
+                token.ThrowIfCancellationRequested();
+                if (System.Threading.Volatile.Read(ref timedOut) == 1 &&
+                    (error is ObjectDisposedException || error is IOException || error is SocketException))
+                    throw new TimeoutException("Превышен тайм-аут ответа (" + timeout + " мс).", error);
+                throw;
             }
         }
     }

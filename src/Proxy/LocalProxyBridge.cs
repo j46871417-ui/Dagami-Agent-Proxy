@@ -164,6 +164,7 @@ namespace DevProxyApp
         private int _upstreamPort;
 
         private bool _isHttps;
+        private bool _isPaidCustomProxy;
         private Uri _socksProxy;
 
         private string _authHeader;
@@ -211,7 +212,7 @@ namespace DevProxyApp
                 var parts = new List<string>();
                 long paidSent = Interlocked.Read(ref _paidSent), paidReceived = Interlocked.Read(ref _paidReceived);
                 long reserveSent = Interlocked.Read(ref _reserveSent), reserveReceived = Interlocked.Read(ref _reserveReceived);
-                if ((_managed != null && _managed.PaidPool) || paidSent != 0 || paidReceived != 0)
+                if ((_managed != null && _managed.PaidPool) || _isPaidCustomProxy || paidSent != 0 || paidReceived != 0)
                     parts.Add("платный CONNECT ↑ " + paidSent + " Б ↓ " + paidReceived + " Б");
                 if (_httpsFailover != null || reserveSent != 0 || reserveReceived != 0)
                     parts.Add("HTTPS-резерв ↑ " + reserveSent + " Б ↓ " + reserveReceived + " Б");
@@ -343,6 +344,9 @@ namespace DevProxyApp
                     _upstreamPort = u.Port > 0 ? u.Port : 8080;
 
                     _isHttps = UpstreamProxyDiagnostics.UsesTls(u);
+                    _isPaidCustomProxy = _isHttps &&
+                        ((u.UserInfo != null && u.UserInfo.StartsWith("dgmp_", StringComparison.OrdinalIgnoreCase)) ||
+                         string.Equals(_upstreamHost, "private.dagami.best", StringComparison.OrdinalIgnoreCase));
 
                     if (_socksProxy == null && !string.IsNullOrEmpty(u.UserInfo))
 
@@ -374,6 +378,7 @@ namespace DevProxyApp
                     _upstreamPort = 0;
 
                     _isHttps = false;
+                    _isPaidCustomProxy = false;
 
                     _authHeader = null;
 
@@ -1051,7 +1056,7 @@ namespace DevProxyApp
 
                         NoteAntigravityApiConnection(requestDestination, peerPid, null, null);
                         TrackModelTunnel(requestDestination,peerPid,client,upstream);
-                        if (_managed != null && _managed.PaidPool) traffic=TunnelTraffic.Paid;
+                        if ((_managed != null && _managed.PaidPool) || _isPaidCustomProxy) traffic=TunnelTraffic.Paid;
                         int upstreamHeaderEnd = respText.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4;
 
                         if (upstreamHeaderEnd > 3 && upstreamHeaderEnd < respRead) {
@@ -1125,7 +1130,12 @@ namespace DevProxyApp
 
                     if (tunnelEstablished) throw new IOException("Tunnel already established; do not inject HTTP into TLS.");
 
-                    byte[] body = Encoding.UTF8.GetBytes("DevProxy: " + ex.GetType().Name + ". Смотрите журнал диагностики.");
+                    string phaseHint = phase == "upstream-connect" || phase == "upstream-CONNECT"
+                        ? "Вышестоящий прокси/шлюз недоступен (" + phase + "). Выберите другой маршрут в Dagami."
+                        : phase.StartsWith("smart-dns", StringComparison.Ordinal)
+                            ? "Ошибка Smart DNS (" + phase + "). Проверьте DNS или выберите рабочий прокси."
+                            : "Ошибка маршрута (" + phase + "). Смотрите журнал диагностики.";
+                    byte[] body = Encoding.UTF8.GetBytes("Dagami Proxy: " + phaseHint + " (" + ex.GetType().Name + ")");
 
                     var refused = ex as UpstreamConnectException;
 
@@ -1212,12 +1222,56 @@ namespace DevProxyApp
         }
 
         private UpstreamTunnel OpenConfiguredTunnel(string authority,Uri reserve) {
+            try {
+                return OpenConfiguredTunnelCore(authority, reserve);
+            } catch (Exception err) {
+                bool networkErr = err is IOException || err is SocketException || err is TimeoutException || err is AuthenticationException;
+                if (_isPaidCustomProxy && reserve != null && networkErr && ManagedAccess.HasActiveDevice()) {
+                    Logger.Trace("[Proxy] Переключение платного маршрута на резервный управляемый шлюз Dagami (" + err.GetType().Name + ").");
+                    return OpenManagedPaidReserveTunnel(authority);
+                }
+                throw;
+            }
+        }
+
+        private UpstreamTunnel OpenManagedPaidReserveTunnel(string authority) {
+            var paidManaged = ManagedAccess.LoadActive(true);
+            Stream stream;
+            var socket = paidManaged.ConnectTls(out stream, TrackConnection, CloseConnection);
+            try {
+                var tunnel = new UpstreamTunnel {
+                    Socket = socket,
+                    Stream = stream,
+                    Traffic = TunnelTraffic.Reserve
+                };
+                byte[] wire = Encoding.ASCII.GetBytes(paidManaged.ConnectRequest(authority));
+                stream.Write(wire, 0, wire.Length);
+                stream.Flush();
+                byte[] response = new byte[16384];
+                int length = ReadConnectResponse(stream, response);
+                var header = Encoding.ASCII.GetString(response, 0, length);
+                int status = ConnectStatus(header);
+                Volatile.Write(ref _upstreamAnswered, 1);
+                if (status < 200 || status >= 300) throw new UpstreamConnectException(status);
+                int end = header.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4;
+                if (end < length) {
+                    tunnel.InitialData = new byte[length - end];
+                    Buffer.BlockCopy(response, end, tunnel.InitialData, 0, length - end);
+                }
+                return tunnel;
+            } catch {
+                CloseConnection(socket);
+                throw;
+            }
+        }
+
+        private UpstreamTunnel OpenConfiguredTunnelCore(string authority,Uri reserve) {
             Stream stream;
             var socket=ConnectUpstream(null,out stream,reserve);
             try {
                 var tunnel=new UpstreamTunnel {
                     Socket=socket, Stream=stream,
-                    Traffic=reserve!=null?TunnelTraffic.Reserve:_managed!=null&&_managed.PaidPool?TunnelTraffic.Paid:TunnelTraffic.None
+                    Traffic=reserve!=null?TunnelTraffic.Reserve:((_managed!=null&&_managed.PaidPool)||_isPaidCustomProxy)?TunnelTraffic.Paid:TunnelTraffic.None
                 };
                 if(reserve==null&&_socksProxy!=null) {
                     var target=HttpDestination("CONNECT",authority,"");
@@ -1256,6 +1310,15 @@ namespace DevProxyApp
         {
 
             if (endpoint == null && reserve==null && _managed != null) return _managed.ConnectTls(out stream,TrackConnection,CloseConnection);
+            string targetHost = reserve!=null ? reserve.IdnHost.Trim('[',']') : endpoint==null ? _upstreamHost : endpoint.ToString();
+            int targetPort = reserve!=null ? reserve.Port : endpoint==null ? _upstreamPort : 443;
+            if (endpoint == null && (_isHttps || reserve != null) && targetPort == 443 &&
+                string.Equals(targetHost, "private.dagami.best", StringComparison.OrdinalIgnoreCase)) {
+                var gw = GatewayTransport.Open(new Uri("https://private.dagami.best:443"), "private-paid-proxy",
+                    reserve == null ? 10000 : 6000, TrackConnection, CloseConnection);
+                stream = gw.Stream;
+                return gw.Client;
+            }
             var tcp = new TcpClient();
 
             try {

@@ -422,13 +422,13 @@ namespace DevProxyApp {
    }) {
     var info = new Label {
      Dock = DockStyle.Top, Height = 48,
-     Text = "Вставьте код доступа (кабинет private.dagami.best) или готовую персональную DoH-ссылку.\r\nПрокси и DNS будут получены автоматически и подключены напрямую (без автоподбора)."
+     Text = "Вставьте код доступа (кабинет private.dagami.best), персональный HTTPS-прокси или DoH-ссылку.\r\nОтдельный прокси подписки и DNS будут получены автоматически и подключены напрямую."
     };
     var input = new TextBox {
      Dock = DockStyle.Top, MaxLength = 2048,
      UseSystemPasswordChar = true,
-     AccessibleName = "Код или DoH-ссылка private.dagami.best",
-     Text = saved != null ? (!string.IsNullOrEmpty(saved.CabinetCode) ? saved.CabinetCode : (saved.DohUrl ?? "")) : ""
+     AccessibleName = "Код, прокси или DoH-ссылка private.dagami.best",
+     Text = saved != null ? (!string.IsNullOrEmpty(saved.CabinetCode) ? saved.CabinetCode : (!string.IsNullOrEmpty(saved.ProxyUrl) ? saved.ProxyUrl : (saved.DohUrl ?? ""))) : ""
     };
     var showChk = new CheckBox {
      Text = "Показать введённое значение", AutoSize = true, Dock = DockStyle.Top
@@ -481,38 +481,19 @@ namespace DevProxyApp {
        status.Text = "Остановите активные сессии и повторите подключение.";
        return;
       }
-      PrivateDagamiAccess.ApplyToConfig(res.DohUrl, res.ProxyUrl);
+      PrivateDagamiAccess.ApplyToConfig(res.DohUrl, res.ProxyUrl, res.FallbackProxyUrl);
       if (_dnsBox != null && !string.IsNullOrEmpty(res.DohUrl)) _dnsBox.Text = res.DohUrl;
-      if (_dnsEnabled != null && !string.IsNullOrEmpty(res.DohUrl)) _dnsEnabled.Checked = true;
+      if (_dnsEnabled != null) _dnsEnabled.Checked = string.IsNullOrEmpty(res.ProxyUrl) && !string.IsNullOrEmpty(res.DohUrl);
       if (_proxyBox != null && !string.IsNullOrEmpty(res.ProxyUrl)) _proxyBox.Text = res.ProxyUrl;
       SyncProxyModeSelection();
       UpdateNativeStatus();
-      string appliedMsg = res.Status + "\r\nDNS: " + PrivateDagamiAccess.Mask(res.DohUrl) +
-       (string.IsNullOrEmpty(res.ProxyUrl) ? "" : "\r\nПрокси: " + PrivateDagamiAccess.Mask(res.ProxyUrl));
+      string appliedMsg = res.Status +
+       (string.IsNullOrEmpty(res.DohUrl) ? "" : "\r\nDNS: " + PrivateDagamiAccess.Mask(res.DohUrl)) +
+       (string.IsNullOrEmpty(res.ProxyUrl) ? "" : "\r\nПрокси: " + PrivateDagamiAccess.Mask(res.ProxyUrl)) +
+       (string.IsNullOrEmpty(res.FallbackProxyUrl) ? "" : "\r\nРезерв: " + PrivateDagamiAccess.Mask(res.FallbackProxyUrl));
       _connectionFeedback.Text = appliedMsg;
       status.Text = appliedMsg;
-      // Directly start the local bridge WITH the pulled DoH URL and proxy (do not let EnableSelectedWindowsRoute wipe UseDagamiDns!).
-      string targetProxy = !string.IsNullOrEmpty(res.ProxyUrl) ? res.ProxyUrl : "direct";
-      bool useWinProxy = !ApplicationRuntime.IsDirectProxyValue(targetProxy);
-      bool hasDoh = !string.IsNullOrEmpty(res.DohUrl);
-      LocalProxyBridge candidate = new LocalProxyBridge();
-      try {
-       if (!candidate.StartProfile(0, targetProxy, hasDoh ? res.DohUrl : null, hasDoh))
-        throw new IOException("Не удалось запустить локальный мост для private.dagami.best.");
-       if (useWinProxy) WindowsSelectiveProxy.Enable(candidate.BoundPort);
-       var previous = _rescueBridge;
-       _rescueBridge = candidate;
-       _bridgePort = candidate.BoundPort;
-       _rescueAiRoute = new AiRoute(PrivateDagamiAccess.ProfileName, targetProxy, hasDoh ? res.DohUrl : null, false);
-       candidate = null;
-       if (previous != null) previous.Dispose();
-       SyncRouteCheckboxes();
-       RefreshRuntimeReserve();
-      } catch (Exception routeErr) {
-       _connectionFeedback.Text = appliedMsg + "\r\nПримечание при запуске моста: " + routeErr.Message;
-      } finally {
-       if (candidate != null) candidate.Dispose();
-      }
+      StartPrivateDagamiBridge(res, appliedMsg);
       dialog.DialogResult = DialogResult.OK;
       dialog.Close();
      } finally {
@@ -783,7 +764,17 @@ namespace DevProxyApp {
     string mode=ProxyModeFromControls();
     string proxy=mode=="paid"?ManagedAccess.PaidProfile:mode=="key"?ManagedAccess.Profile:null;
     if(mode=="key"||mode=="paid") {
-     if(!ManagedAccess.HasActiveDevice()&&OpenManagedKey(false)!=DialogResult.OK)return;
+     if(!ManagedAccess.HasActiveDevice()) {
+      string savedPaid = mode=="paid" ? PrivateDagamiAccess.SavedPaidProxyReserve() : null;
+      if(!string.IsNullOrEmpty(savedPaid)) {
+       proxy = savedPaid;
+       mode = "custom";
+      } else {
+       var keyResult=OpenManagedKey(false);
+       if(keyResult!=DialogResult.OK)return;
+       if(_lastKeyActivatedPrivateBest)return;
+      }
+     }
     } else if(mode=="public") {
      _findingPublicProxy=true;
      SetNativeButtonsEnabled(false);
@@ -862,17 +853,20 @@ namespace DevProxyApp {
      if(!candidate.StartProfile(0,proxy,dns,scopedDns))throw new IOException("Не удалось запустить локальный мост для выбранного прокси.");
      if(useWindowsProxy)WindowsSelectiveProxy.Enable(candidate.BoundPort);
      try {
-      config.ChangeConnection(settings=>{
-       settings.CustomProxy=mode=="custom"?proxy:config.SelectedProxyAddress;
-       settings.LastProxy=proxy;
+       bool clearedLaunchRoute = false;
+       config.ChangeConnection(settings=>{
+        settings.CustomProxy=mode=="custom"?proxy:config.SelectedProxyAddress;
+        settings.LastProxy=proxy;
         settings.ActiveAutomaticHttpsReserve=false;
-       settings.PublicProxySelected=mode=="public";
-       settings.UseProxy=true;
-       settings.UseDagamiDns=scopedDns;
+        settings.PublicProxySelected=mode=="public";
+        settings.UseProxy=true;
+        settings.UseDagamiDns=scopedDns;
         settings.ActiveExternalDns=scopedDns;
         if(scopedDns)settings.DnsHost=dns;
         settings.SetProxySelectionDraft(mode,settings.CustomProxy,_requireGemini.Checked);
-      });
+        clearedLaunchRoute = settings.ClearAntigravityLaunchRouteInPlace();
+       });
+       if(clearedLaunchRoute)Logger.Log("[Antigravity] Сохранённый автоподбором маршрут сброшен после ручной смены подключения.");
      } catch {if(useWindowsProxy)WindowsSelectiveProxy.Disable();throw;}
      var previous=_rescueBridge;
      _rescueBridge=candidate;
@@ -2189,9 +2183,41 @@ namespace DevProxyApp {
    } catch(Exception error) {Logger.Log("[Windows proxy] Automatic route: "+error.GetType().Name);}
   }
 
+  bool _lastKeyActivatedPrivateBest;
+  void StartPrivateDagamiBridge(PrivateDagamiResult res, string baseMessage) {
+   string targetProxy = !string.IsNullOrEmpty(res.ProxyUrl) ? res.ProxyUrl : "direct";
+   bool useWinProxy = !ApplicationRuntime.IsDirectProxyValue(targetProxy);
+   bool useScopedDoh = !useWinProxy && !string.IsNullOrEmpty(res.DohUrl);
+   string bridgeDns = useScopedDoh ? res.DohUrl : null;
+   LocalProxyBridge candidate = new LocalProxyBridge();
+   try {
+    if (!candidate.StartProfile(0, targetProxy, bridgeDns, useScopedDoh))
+     throw new IOException("Не удалось запустить локальный мост для private.dagami.best.");
+    if (useWinProxy) WindowsSelectiveProxy.Enable(candidate.BoundPort);
+    else WindowsSelectiveProxy.Disable();
+    var previous = _rescueBridge;
+    _rescueBridge = candidate;
+    _bridgePort = candidate.BoundPort;
+    _rescueAiRoute = new AiRoute(PrivateDagamiAccess.ProfileName, targetProxy, bridgeDns, false);
+    candidate = null;
+    if (previous != null) previous.Dispose();
+    SyncProxyModeSelection();
+    SyncRouteCheckboxes();
+    RefreshRuntimeReserve();
+    UpdateNativeStatus();
+   } catch (Exception routeErr) {
+    _connectionFeedback.Text = baseMessage + "\r\nПримечание при запуске моста: " + routeErr.Message;
+   } finally {
+    if (candidate != null) candidate.Dispose();
+   }
+  }
+
   DialogResult OpenManagedKey(bool activateRoute = true) {
+   _lastKeyActivatedPrivateBest = false;
    if(_preview)return DialogResult.Cancel;
-   using(var dialog=new ProxyKeyForm(activateRoute?new Func<bool>(()=>EnsureSessionsStoppedForRouteChange()):null,activateRoute)) {
+   bool privateBest = false;
+   PrivateDagamiResult privateRes = null;
+   using(var dialog=new ProxyKeyForm(new Func<bool>(()=>EnsureSessionsStoppedForRouteChange()),activateRoute)) {
     ShowThemedDialog(dialog);
     if(dialog.DialogResult==DialogResult.Retry) {
      _activationKeySaved=true;
@@ -2202,8 +2228,23 @@ namespace DevProxyApp {
      return DialogResult.Retry;
     }
     if(dialog.DialogResult!=DialogResult.OK)return dialog.DialogResult;
+    privateBest = dialog.ActivatedPrivateBest;
+    privateRes = dialog.PrivateBestResult;
    }
    _activationKeySaved=false;
+   if (privateBest && privateRes != null) {
+    _lastKeyActivatedPrivateBest = true;
+    if (_dnsBox != null && !string.IsNullOrEmpty(privateRes.DohUrl)) _dnsBox.Text = privateRes.DohUrl;
+    if (_dnsEnabled != null) _dnsEnabled.Checked = string.IsNullOrEmpty(privateRes.ProxyUrl) && !string.IsNullOrEmpty(privateRes.DohUrl);
+    if (_proxyBox != null && !string.IsNullOrEmpty(privateRes.ProxyUrl)) _proxyBox.Text = privateRes.ProxyUrl;
+    string msg = privateRes.Status +
+     (string.IsNullOrEmpty(privateRes.DohUrl) ? "" : "\r\nDNS: " + PrivateDagamiAccess.Mask(privateRes.DohUrl)) +
+     (string.IsNullOrEmpty(privateRes.ProxyUrl) ? "" : "\r\nПрокси: " + PrivateDagamiAccess.Mask(privateRes.ProxyUrl)) +
+     (string.IsNullOrEmpty(privateRes.FallbackProxyUrl) ? "" : "\r\nРезерв: " + PrivateDagamiAccess.Mask(privateRes.FallbackProxyUrl));
+    _connectionFeedback.Text = msg;
+    StartPrivateDagamiBridge(privateRes, msg);
+    return DialogResult.OK;
+   }
    if(activateRoute)RefreshManagedRoute();
    else {
     _managedBridgeRefreshNeeded=true;
@@ -2250,7 +2291,7 @@ namespace DevProxyApp {
    AddNativeButton(rows,"Удалить Dagami",()=>OpenRecovery(true));
    _startWithWindows=new CheckBox{Text="Запускать Dagami Agent Proxy вместе с Windows",AutoSize=true,Enabled=false};_startupStatus=FluentLabel("",9,false);rows.Controls.Add(_startWithWindows);rows.Controls.Add(_startupStatus);
    _startWithWindows.CheckedChanged+=(s,e)=>ApplyStartupCheckboxChange(_startWithWindows.Checked);
-   rows.Controls.Add(_prepareAntigravity);
+   rows.Controls.Add(new Label{Size=new Size(520,38),ForeColor=FluentTheme.Muted,Text="По умолчанию используется внешний метод (ярлыки, конфиги и обёртки CLI без правки EXE). Старый бинарный патч включается галкой «Использовать старый метод» в карточке приложения."});
    rows.Controls.Add(FluentLabel("Экспериментальный режим соединения",13,true));
    _dpiModeBox=new ComboBox{Width=450,DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="Режим десинхронизации DPI"};
    _dpiModeBox.Items.AddRange(new object[]{

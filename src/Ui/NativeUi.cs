@@ -14,6 +14,7 @@ namespace DevProxyApp
         private TextBox _dnsBox;
         private CheckBox _dnsEnabled;
         private CheckBox _prepareAntigravity;
+        private bool _updatingLegacyPatch;
         private CheckBox _blockAntigravityUpdates;
         private bool _updatingBlockUpdates;
         private ListView _targetList;
@@ -331,7 +332,7 @@ namespace DevProxyApp
             var target = SelectedNativeTarget(); if (!EnsureSessionStoppedForPatch(target, "Настройка обычного запуска (патч)")) return; if (!SaveNativeSettings()) return;
             string manager = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
             _nativeBusy = true; _patchInProgress = true; SetNativeButtonsEnabled(false); _patchAppAction.Text = "Подготовка…";
-            _appFeedback.Text = "Подготовка клиента, конфигурации и ярлыков…";
+            _appFeedback.Text = ConfigManager.Instance.PrepareAntigravityClient ? "Подготовка клиента, конфигурации и ярлыков…" : "Внешняя настройка: ярлыки, конфиги и обёртки CLI…";
             string ideProxy = GetIdeProxyUrl();
             var worker = new System.Threading.Thread(() => {
                 string result; bool success = false;
@@ -926,7 +927,9 @@ namespace DevProxyApp
 
             if(target!=null&&ApplicationSupport.Kind(target)=="git")_shortcutState.Text="Команда dagami-git: " + (_shortcutRecords > 0 && _shortcutIssue == null ? "настроена" : "не настроена");
             if(_blockAntigravityUpdates!=null){_updatingBlockUpdates=true;_blockAntigravityUpdates.Checked=ConfigManager.Instance.BlockAntigravityUpdates;_blockAntigravityUpdates.Visible=target==null||AntigravityIntegration.Supports(target.ExePath);_updatingBlockUpdates=false;}
-            if(_clientPreparationStatus!=null)_clientPreparationStatus.Text=_clientStatusText==null?"":(_clientStatusText+(ConfigManager.Instance.BlockAntigravityUpdates?" · Обновления через мост: блокируются":" · Обновления через мост: разрешены"));
+            if(_prepareAntigravity!=null){_updatingLegacyPatch=true;_prepareAntigravity.Checked=ConfigManager.Instance.PrepareAntigravityClient;_prepareAntigravity.Visible=target==null||AntigravityIntegration.Supports(target.ExePath);_updatingLegacyPatch=false;}
+            if(_clientPreparationStatus!=null)
+                _clientPreparationStatus.Text=AntigravityIntegration.FormatPatchStatus(_clientStatusText,ConfigManager.Instance.PrepareAntigravityClient,ConfigManager.Instance.BlockAntigravityUpdates);
             if(cli&&!needsRepair)_shortcutExplanation.Text=_shortcutRecords>0?"Команда настроена. Перезапустите терминал.":"Нажмите «Настроить запуск», затем перезапустите терминал.";
             if (running && !needsRepair) _shortcutExplanation.Text = "Чтобы завершить сессию, откройте контекстное меню строки приложения и выберите «Остановить».";
         }
@@ -994,12 +997,15 @@ namespace DevProxyApp
             if ((proxyChanged || routeChanged) && !EnsureSessionsStoppedForRouteChange()) {
                 SyncRouteCheckboxes(); return false;
             }
+            bool clearedLaunchRoute = false;
             ConfigManager.Instance.ChangeConnection(cfg => {
                 cfg.LastProxy = proxy; cfg.UseProxy = useProxy; cfg.DnsHost = dns; cfg.UseDagamiDns = useDns;
                 cfg.DnsObfuscation = obfuscation; cfg.DpiDesyncMode = dpiMode;
                 cfg.BlockAntigravityUpdates = blockUpdates;
                 cfg.PrepareAntigravityClient = prepareClient;
+                if (proxyChanged || routeChanged) clearedLaunchRoute = cfg.ClearAntigravityLaunchRouteInPlace();
             });
+            if (clearedLaunchRoute) Logger.Log("[Antigravity] Сохранённый автоподбором маршрут сброшен после ручной смены подключения.");
             if (proxyChanged || routeChanged || _bridgePort <= 0) RestartRescueBridge();
             if (_bridgePort <= 0) throw new InvalidOperationException("Не удалось запустить локальный прокси-мост.");
             UpdateNativeStatus();
@@ -1186,21 +1192,32 @@ namespace DevProxyApp
             if (_connectionSummary != null) {
                 var config = ConfigManager.Instance;
                 bool managed = config.UseProxy && ManagedAccess.IsProfile(config.LastProxy);
+                bool isPrivatePaid = config.UseProxy && PrivateDagamiAccess.IsDirectPaidProxyUrl(config.LastProxy);
                 bool paired = ManagedAccess.HasActiveDevice();
+                bool hasPrivatePaid = !_preview && !string.IsNullOrEmpty(PrivateDagamiAccess.SavedPaidProxyReserve());
                 bool needsPairing = managed && !paired;
-                string route = managed ? (ManagedAccess.IsPaidProfile(config.LastProxy)?"Приватные прокси по ключу":"Прокси Dagami") : config.UseProxy && !ApplicationRuntime.IsDirectProxyValue(config.LastProxy)
-                    ? (config.PublicProxySelected ? "Публичный прокси" : "Свой прокси") : config.UseDagamiDns ? "Smart DNS" : "Системный маршрут / VPN";
+                string route = managed ? (ManagedAccess.IsPaidProfile(config.LastProxy)?"Приватные прокси по ключу":"Прокси Dagami")
+                    : isPrivatePaid ? "Платный прокси Dagami"
+                    : config.UseProxy && !ApplicationRuntime.IsDirectProxyValue(config.LastProxy)
+                        ? (config.PublicProxySelected ? "Публичный прокси" : "Свой прокси")
+                    : config.UseDagamiDns ? "Smart DNS" : "Системный маршрут / VPN";
                 if (config.UseProxy && config.PublicProxySelected && _bridgePort > 0 && _publicRouteNumber > 0 && config.LastProxy == _numberedPublicRoute)
                     route += " №" + _publicRouteNumber;
                 string routeState = route;
-                if(config.UseDagamiDns&&config.UseProxy&&!managed&&!ApplicationRuntime.IsDirectProxyValue(config.LastProxy))routeState+=" + DNS";
+                if(config.UseDagamiDns&&config.UseProxy&&!managed&&!isPrivatePaid&&!ApplicationRuntime.IsDirectProxyValue(config.LastProxy))routeState+=" + DNS";
                 if (managed) routeState += needsPairing ? (_activationKeySaved ? " · ключ сохранён, ожидает активации" : " · требуется активация ключа") :
                     _bridgePort > 0 ? " · устройство привязано, локальный мост запущен" : " · устройство привязано, локальный мост остановлен";
+                else if (isPrivatePaid)
+                    routeState += _bridgePort > 0 ? " · локальный мост запущен" : " · локальный мост остановлен";
                 if (!string.IsNullOrEmpty(config.LastLoadError)) routeState = "Не удалось загрузить настройки. Сохраните подключение заново.";
                 _connectionSummary.Text = routeState;
                 RefreshWindowsProxyStatus(routeState);
                 if (_managedRouteAction != null) _managedRouteAction.Text = paired
                     ? "Заменить ключ прокси" : _activationKeySaved ? "Проверить сохранённый ключ" : "Добавить ключ прокси";
+                if (_paidKeyAction != null) {
+                    string nextPaidLabel = (paired || hasPrivatePaid) ? "Сменить платный ключ" : "Подключить по ключу";
+                    if (_paidKeyAction.Text != nextPaidLabel) _paidKeyAction.Text = nextPaidLabel;
+                }
                 _connectionAction.Text = "Настройки";
             }
 

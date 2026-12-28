@@ -436,7 +436,7 @@ namespace DevProxyApp
                 }
 
                 string modelPreparation = ConfigManager.Instance.PrepareAntigravityClient
-                    ? "результат подготовки неизвестен" : "автоподготовка выключена";
+                    ? "результат подготовки неизвестен" : "внешний режим (файлы приложения не меняются)";
                 if (AntigravityIntegration.Supports(target.ExePath) && !reuse && ConfigManager.Instance.PrepareAntigravityClient)
 
                 {

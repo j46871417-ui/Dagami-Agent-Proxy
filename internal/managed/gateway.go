@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,8 +20,36 @@ import (
 
 const tunnelIdleTimeout = 2 * time.Hour
 
+type paidBrokerPolicy struct {
+	grantsFile string
+	upstream   string
+	credential string
+	mu         sync.Mutex
+	modTime    time.Time
+	grants     map[string]int64
+}
+
+func (p *paidBrokerPolicy) authorized(subject string, now time.Time) bool {
+	if subject == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if st, err := os.Stat(p.grantsFile); err == nil && (p.modTime.IsZero() || !st.ModTime().Equal(p.modTime)) {
+		if raw, rerr := os.ReadFile(p.grantsFile); rerr == nil && len(raw) <= 1<<20 {
+			var parsed map[string]int64
+			if json.Unmarshal(raw, &parsed) == nil && parsed != nil {
+				p.grants = parsed
+				p.modTime = st.ModTime()
+			}
+		}
+	}
+	return p.grants[subject] > now.Unix()
+}
+
 type Gateway struct {
 	replica      *replicaPolicy
+	paidBroker   *paidBrokerPolicy
 	registry     *registry
 	traffic      *trafficMeter
 	audience     string
@@ -30,6 +59,26 @@ type Gateway struct {
 	redeemReplay replayGuard
 	slots        chan struct{}
 	controlSlots chan struct{}
+}
+
+func (g *Gateway) ConfigurePaidBroker(grantsFile, pilotUpstream, pilotCredential string) error {
+	host, port, err := net.SplitHostPort(pilotUpstream)
+	portNum, portErr := strconv.Atoi(port)
+	cred := strings.TrimSpace(pilotCredential)
+	if grantsFile == "" || err != nil || !net.ParseIP(host).IsLoopback() || portErr != nil || portNum < 1 || portNum > 65535 {
+		return errors.New("pilot-upstream должен слушать loopback")
+	}
+	if !strings.HasPrefix(cred, "Basic ") || len(cred) < 20 || strings.ContainsAny(cred, "\r\n") {
+		return errors.New("неверный заголовок pilot-credential-file")
+	}
+	g.paidBroker = &paidBrokerPolicy{
+		grantsFile: grantsFile,
+		upstream:   pilotUpstream,
+		credential: cred,
+		grants:     map[string]int64{},
+	}
+	_ = g.paidBroker.authorized("_warmup_", time.Now())
+	return nil
 }
 
 func OpenGateway(stateFile, endpoint, upstream, bridgeKey string) (*Gateway, error) {
@@ -53,7 +102,7 @@ func OpenGateway(stateFile, endpoint, upstream, bridgeKey string) (*Gateway, err
 	}
 	g := &Gateway{registry: r, traffic: traffic, audience: u.Host, endpoint: u.String(), slots: make(chan struct{}, 1024), controlSlots: make(chan struct{}, 128)}
 	g.dial = func(ctx context.Context, login, target string) (net.Conn, int) {
-		return dialLegacy(ctx, upstream, "Dagami-Local "+bridgeKey+"."+login, target)
+		return dialLegacyWithSubscriber(ctx, upstream, "Dagami-Local "+bridgeKey+"."+login, login, target)
 	}
 	return g, nil
 }
@@ -267,6 +316,41 @@ func (g *Gateway) Private(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (g *Gateway) dialForBinding(ctx context.Context, b binding, target string) (net.Conn, int) {
+	if g.paidBroker != nil && PaidPool(ctx) {
+		if !g.paidBroker.authorized(b.Subject, time.Now()) {
+			return nil, http.StatusForbidden
+		}
+		sub := b.Subject
+		if sub == "" {
+			sub = b.Login
+		}
+		dialOnce := func() (net.Conn, int) {
+			return dialLegacyWithSubscriber(ctx, g.paidBroker.upstream, g.paidBroker.credential, sub, target)
+		}
+		conn, status := dialOnce()
+		if conn != nil || status != http.StatusBadGateway || ctx.Err() != nil {
+			return conn, status
+		}
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 2*time.Second {
+			return nil, status
+		}
+		return dialOnce()
+	}
+	return g.dialWithRetry(ctx, b.Login, target)
+}
+
+func (g *Gateway) dialWithRetry(ctx context.Context, login, target string) (net.Conn, int) {
+	conn, status := g.dial(ctx, login, target)
+	if conn != nil || status != http.StatusBadGateway || ctx.Err() != nil {
+		return conn, status
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 2*time.Second {
+		return nil, status
+	}
+	return g.dial(ctx, login, target)
+}
+
 func (g *Gateway) tunnel(w http.ResponseWriter, r *http.Request, device string, b binding, target string) {
 	if r.ProtoMajor == 2 {
 		g.tunnelHTTP2(w, r, device, b, target)
@@ -279,7 +363,7 @@ func (g *Gateway) tunnel(w http.ResponseWriter, r *http.Request, device string, 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	upstream, status := g.dial(ctx, b.Login, target)
+	upstream, status := g.dialForBinding(ctx, b, target)
 	if upstream == nil {
 		w.WriteHeader(status)
 		return
@@ -351,7 +435,7 @@ func (g *Gateway) tunnelHTTP2(w http.ResponseWriter, r *http.Request, device str
 	}
 	defer clientIdle.stop()
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-	upstream, status := g.dial(ctx, b.Login, target)
+	upstream, status := g.dialForBinding(ctx, b, target)
 	cancel()
 	if upstream == nil {
 		w.WriteHeader(status)
@@ -483,6 +567,10 @@ func (c *bufferedConn) CloseWrite() error {
 }
 
 func dialLegacy(ctx context.Context, address, auth, target string) (net.Conn, int) {
+	return dialLegacyWithSubscriber(ctx, address, auth, "", target)
+}
+
+func dialLegacyWithSubscriber(ctx context.Context, address, auth, subscriber, target string) (net.Conn, int) {
 	conn, err := (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, http.StatusBadGateway
@@ -495,6 +583,9 @@ func dialLegacy(ctx context.Context, address, auth, target string) (net.Conn, in
 	pool := ""
 	if PaidPool(ctx) {
 		pool = "X-Dagami-Pool: paid\r\n"
+		if subscriber != "" && !strings.ContainsAny(subscriber, " \t\r\n") {
+			pool += "X-Dagami-Subscriber: " + subscriber + "\r\n"
+		}
 	}
 	if _, err = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n%s\r\n", target, target, auth, pool); err != nil {
 		conn.Close()
@@ -528,6 +619,9 @@ func dialLegacy(ctx context.Context, address, auth, target string) (net.Conn, in
 	}
 	if response.Body != nil {
 		response.Body.Close()
+	}
+	if len(buffered) == 0 {
+		return conn, http.StatusOK
 	}
 	return &bufferedConn{conn, io.MultiReader(bytes.NewReader(buffered), conn)}, http.StatusOK
 }

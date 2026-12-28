@@ -22,7 +22,7 @@ namespace DevProxyApp {
                 error = res.Ok ? null : res.Status;
                 return res.Ok;
             }
-            error = "Введите ключ DAGAMI1- из /key, код или DoH-ссылку с https://private.dagami.best/.";
+            error = "Введите ключ DAGAMI1- из /key, код, персональный прокси или DoH-ссылку с https://private.dagami.best/.";
             return false;
         }
         internal static void ConnectDevice(ManagedAccess device) {
@@ -40,6 +40,8 @@ namespace DevProxyApp {
         readonly Button _exitBtn, _saveOfflineBtn;
         readonly Func<bool> _canChangeRoute;
         readonly bool _activateRoute;
+        public bool ActivatedPrivateBest { get; private set; }
+        public PrivateDagamiResult PrivateBestResult { get; private set; }
 
         public ProxyKeyForm() : this(null) { }
 
@@ -133,7 +135,7 @@ namespace DevProxyApp {
                 AutoSize = true,
                 Font = new Font("Segoe UI", 8),
                 ForeColor = FluentTheme.Muted,
-                Text = "DAGAMI1-… · код кабинета private.dagami.best · https://private.dagami.best/…/dns-query"
+                Text = "DAGAMI1-… · код private.dagami.best · https://dgmp_…@private.dagami.best:443"
             };
             card.Controls.Add(hintLabel);
 
@@ -261,9 +263,11 @@ namespace DevProxyApp {
                     ManagedAccess.ClearDeferredKey();
                 } else if (PrivateDagamiAccess.IsPrivateBestInput(raw)) {
                     _errorLabel.ForeColor = FluentTheme.Muted;
-                    _errorLabel.Text = PrivateDagamiAccess.IsDirectDohUrl(raw)
-                        ? "Сохраняем персональный DoH с private.dagami.best…"
-                        : "Получаем DNS и прокси из кабинета private.dagami.best…";
+                    _errorLabel.Text = PrivateDagamiAccess.IsDirectPaidProxyUrl(raw)
+                        ? "Сохраняем отдельный платный прокси Dagami…"
+                        : (PrivateDagamiAccess.IsDirectDohUrl(raw)
+                            ? "Сохраняем персональный DoH с private.dagami.best…"
+                            : "Получаем отдельный прокси и DNS из кабинета private.dagami.best…");
                     var result = await Task.Run(() => PrivateDagamiAccess.Connect(raw, false));
                     if (IsDisposed || Disposing || !Visible) return;
                     if (!result.Ok) {
@@ -275,9 +279,11 @@ namespace DevProxyApp {
                         _errorLabel.Text = "Остановите активные сессии и повторите подключение.";
                         return;
                     }
-                    if (_activateRoute) PrivateDagamiAccess.ApplyToConfig(result.DohUrl, result.ProxyUrl);
+                    ActivatedPrivateBest = true;
+                    PrivateBestResult = result;
+                    PrivateDagamiAccess.ApplyToConfig(result.DohUrl, result.ProxyUrl, result.FallbackProxyUrl);
                 } else {
-                    throw new ArgumentException("Введите ключ DAGAMI1- из /key, код или DoH-ссылку с https://private.dagami.best/.");
+                    throw new ArgumentException("Введите ключ DAGAMI1- из /key, код, персональный прокси или DoH-ссылку с https://private.dagami.best/.");
                 }
                 DialogResult = DialogResult.OK;
                 Close();

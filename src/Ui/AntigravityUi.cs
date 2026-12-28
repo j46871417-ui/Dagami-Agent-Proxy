@@ -89,7 +89,6 @@ namespace DevProxyApp
             var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = FluentTheme.Surface };
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             body.Controls.Add(FluentLabel("Проверка общего маршрута", 15, true), 0, 0);
-            _prepareAntigravity = new CheckBox { Text = "Подготавливать совместимые версии Antigravity", AutoSize = true, Checked = ConfigManager.Instance.PrepareAntigravityClient };
 
             body.Controls.Add(new Label { Dock = DockStyle.Fill, ForeColor = FluentTheme.Muted,
                 Text = "Выбор сервиса задаёт адрес тестового запроса. Общий маршрут для приложений сохраняется." }, 0, 1);

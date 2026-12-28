@@ -253,6 +253,7 @@ func (d *desktop) apps(snapshot portable.Snapshot) {
 		}),
 		withApp("Изменить путь", d.appEditor),
 		action("Добавить", func() { d.appEditor(portable.App{}) }),
+		action("Платный ключ", d.privateDagamiPage),
 		action("Обновить", d.render),
 		action("Поддержать Dagami", func() {
 			d.page = "support"
@@ -360,11 +361,13 @@ func (d *desktop) profiles(snapshot portable.Snapshot) {
 
 func (d *desktop) privateDagamiPage() {
 	saved, _ := d.controller.LoadPrivateDagami()
-	detail := "Вставьте код доступа веб-кабинета private.dagami.best или готовую персональную DoH-ссылку. DNS и прокси подтягиваются автоматически."
+	detail := "Вставьте код доступа веб-кабинета private.dagami.best, персональный HTTPS-прокси (https://dgmp_…@private.dagami.best:443) или готовую DoH-ссылку. Прокси и DNS подтягиваются автоматически."
 	prefill := ""
 	if saved != nil {
 		if saved.CabinetCode != "" {
 			prefill = saved.CabinetCode
+		} else if saved.ProxyURL != "" {
+			prefill = saved.ProxyURL
 		} else {
 			prefill = saved.DohURL
 		}
@@ -372,11 +375,14 @@ func (d *desktop) privateDagamiPage() {
 		if saved.ProxyURL != "" {
 			detail += " · Прокси: " + portable.MaskPrivateValue(saved.ProxyURL)
 		}
+		if saved.FallbackProxyURL != "" {
+			detail += " · Резерв: " + portable.MaskPrivateValue(saved.FallbackProxyURL)
+		}
 	}
 	d.showPage(view{
 		title:  "private.dagami.best",
 		detail: detail,
-		fields: []field{{label: "Код кабинета или DoH-ссылка", value: prefill}},
+		fields: []field{{label: "Код кабинета, HTTPS-прокси или DoH-ссылка", value: prefill}},
 		actions: []button{
 			action("Открыть сайт", func() {
 				if err := openExternalURL(portable.PrivateDagamiBaseURL); err != nil {
@@ -396,6 +402,9 @@ func (d *desktop) privateDagamiPage() {
 					}
 					if res.ProxyURL != "" {
 						msg += "\nПрокси: " + portable.MaskPrivateValue(res.ProxyURL)
+					}
+					if res.FallbackProxyURL != "" {
+						msg += "\nРезерв: " + portable.MaskPrivateValue(res.FallbackProxyURL)
 					}
 					return msg, nil
 				})
